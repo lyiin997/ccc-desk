@@ -1,1 +1,5 @@
 * text=auto
+
+# CCC branding files are read by bash on every runner, Windows included
+ccc/brand.sh text eol=lf
+ccc/assets/android-bg-color.txt text eol=lf

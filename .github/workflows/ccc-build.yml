@@ -1,0 +1,22 @@
+name: Build CCC client
+
+# Builds the CCC-branded Windows installer and Android apk from this branch
+# (upstream RustDesk sources + ccc/brand.sh) and publishes them to a release.
+on:
+  push:
+    branches:
+      - ccc
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    permissions:
+      contents: write
+    with:
+      upload-artifact: true
+      upload-tag: "ccc-1.5.5"
