@@ -72,10 +72,12 @@ login() {
   ui "$s" wait 'Not logged in' 90 || return 1
   ui "$s" shot start
   ui "$s" tap 'Not logged in' 10 || return 1
-  ui "$s" wait 'Password' 20 || return 1
+  ui "$s" wait 'Register account' 20 || return 1
   ui "$s" shot login-dialog
-  ui "$s" type 'Username' "$EMAIL" || ui "$s" type 0 "$EMAIL" || return 1
-  ui "$s" type 'Password' "$PASSWORD" || ui "$s" type 1 "$PASSWORD" || return 1
+  # the fields of the dialog carry no label in the tree; they come first, in order
+  ui "$s" type 0 "$EMAIL" || return 1
+  ui "$s" type 1 "$PASSWORD" || return 1
+  ui "$s" shot login-filled
   adb -s "$s" shell input keyevent 66
   sleep 4
   if ui "$s" has 'Register account'; then

@@ -95,7 +95,8 @@ def shot(serial, name):
     root = tree(serial)
     with open(base + ".txt", "w", encoding="utf-8") as f:
         for n, label, box in nodes(root):
-            if label:
+            kind = n.get("class", "").split(".")[-1]
+            if label or kind in ("EditText", "Switch", "CheckBox"):
                 f.write("%s %s %s%s\n" % (box, n.get("class", "").split(".")[-1], label.replace("\n", " | "),
                                             " [checked]" if n.get("checked") == "true" else ""))
     return root
