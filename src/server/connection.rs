@@ -3185,7 +3185,30 @@ impl Connection<'_> {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+            // CCC: a device of the same account shows a ticket instead of a password
+            // (see ccc_account.rs). A ticket that is not accepted is dropped, and the
+            // peer is told to ask for the password as if it had sent none.
+            let click_only =
+                password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password;
+            let ccc_ticket = if click_only {
+                // Every connection has to be accepted by hand on this device.
+                None
+            } else {
+                crate::ccc_account::verify_login_ticket(&lr.password).await
+            };
+            let ccc_ticket_refused = ccc_ticket == Some(false);
+            if ccc_ticket_refused {
+                self.lr.password.clear();
+                self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                    .await;
+            }
+
+            if ccc_ticket == Some(true) {
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+            } else if click_only
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3208,7 +3231,7 @@ impl Connection<'_> {
                     return false;
                 }
                 self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
-            } else if lr.password.is_empty() {
+            } else if lr.password.is_empty() || ccc_ticket_refused {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
                     if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await

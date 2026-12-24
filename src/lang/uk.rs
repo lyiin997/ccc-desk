@@ -834,5 +834,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Увімкнути введення Unicode"),
         ("unicode-input-tip", "Перехоплювати текст Unicode, надісланий такими інструментами, як KeePassXC Auto-Type. Потрібне джерело введення 1."),
         ("Remote terminal access requires an active desktop session", "Для віддаленого доступу до термінала потрібен активний сеанс стільниці"),
+        ("Register account", ""),
+        ("Forgot password", ""),
+        ("Reset password", ""),
+        ("Email", ""),
+        ("Send code", ""),
+        ("New password", ""),
+        ("Confirm password", ""),
+        ("Invalid email address", ""),
+        ("Password must be 8 to 32 characters", ""),
+        ("Verification code sent, please check your mailbox", ""),
+        ("Password has been reset, please log in again", ""),
+        ("Registration successful", ""),
     ].iter().cloned().collect();
 }

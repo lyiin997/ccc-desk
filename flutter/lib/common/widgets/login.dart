@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
+import './ccc_account.dart';
 import './dialog.dart';
 import './oidc_auth_status.dart';
 
@@ -1000,6 +1001,15 @@ Future<bool?> _openLoginDialog() async {
               curOP: curOP,
               onLogin: onLogin,
               userFocusNode: userFocusNode,
+            ),
+          if (!hideAccountPasswordLogin)
+            CccAccountLinks(
+              enabled: !isInProgress,
+              onDone: (credentials) {
+                username.text = credentials.email;
+                password.text = credentials.password;
+                onLogin();
+              },
             ),
           thirdAuthWidget(),
         ],

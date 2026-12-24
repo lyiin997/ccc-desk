@@ -834,5 +834,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Unicode-invoer inschakelen"),
         ("unicode-input-tip", "Unicode-tekst opvangen die wordt verzonden door hulpmiddelen zoals KeePassXC Auto-Type. Vereist invoerbron 1."),
         ("Remote terminal access requires an active desktop session", "Voor toegang op afstand tot de terminal is een actieve bureaubladsessie vereist"),
+        ("Register account", ""),
+        ("Forgot password", ""),
+        ("Reset password", ""),
+        ("Email", ""),
+        ("Send code", ""),
+        ("New password", ""),
+        ("Confirm password", ""),
+        ("Invalid email address", ""),
+        ("Password must be 8 to 32 characters", ""),
+        ("Verification code sent, please check your mailbox", ""),
+        ("Password has been reset, please log in again", ""),
+        ("Registration successful", ""),
     ].iter().cloned().collect();
 }

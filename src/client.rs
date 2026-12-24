@@ -4765,6 +4765,21 @@ pub async fn handle_hash(
         return true;
     }
 
+    // CCC: devices signed in to the same account connect without a password.
+    if !request_approval {
+        let peer_id = lc.read().unwrap().id.clone();
+        if let Some(ticket) = crate::ccc_account::request_login_ticket(&peer_id).await {
+            if let Err(error) =
+                send_login(lc.clone(), String::new(), String::new(), ticket, trust, peer).await
+            {
+                interface.on_error(&error.to_string());
+                return false;
+            }
+            lc.write().unwrap().hash = hash;
+            return true;
+        }
+    }
+
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
         if !request_approval {

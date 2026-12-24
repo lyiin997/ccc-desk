@@ -834,5 +834,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "啟用 Unicode 輸入"),
         ("unicode-input-tip", "擷取 KeePassXC 自動輸入等工具傳送的 Unicode 文字。需要使用輸入來源 1。"),
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
+        ("Register account", "註冊帳號"),
+        ("Forgot password", "忘記密碼"),
+        ("Reset password", "重設密碼"),
+        ("Email", "電子郵件"),
+        ("Send code", "取得驗證碼"),
+        ("New password", "新密碼"),
+        ("Confirm password", "確認密碼"),
+        ("Invalid email address", "電子郵件格式不正確"),
+        ("Password must be 8 to 32 characters", "密碼長度需為 8 到 32 個字元"),
+        ("Verification code sent, please check your mailbox", "驗證碼已傳送，請查看信箱"),
+        ("Password has been reset, please log in again", "密碼已重設，請重新登入"),
+        ("Registration successful", "註冊成功"),
     ].iter().cloned().collect();
 }
