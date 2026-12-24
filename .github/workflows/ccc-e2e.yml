@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: ccc-e2e
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   APK: CCC-1.5.5-x86_64.apk
@@ -43,6 +43,8 @@ jobs:
           since=$(git log -1 --format=%cI -- . ':!ccc/e2e' ':!ccc/account-server' \
             ':!.github/workflows/ccc-e2e.yml' ':!README.md' ':!docs')
           since=$(date -u -d "$since" +%s)
+          # "[any apk]" in the commit message: work on the test itself, with the apk there is
+          if git log -1 --format=%B | grep -qF "[any apk]"; then since=0; fi
           api="https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}"
           for i in $(seq 1 100); do
             curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "$api" -o release.json || true

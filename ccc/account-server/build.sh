@@ -20,5 +20,6 @@ git init -q .
 git -c core.autocrlf=false fetch -q --depth 1 "$UPSTREAM" "$COMMIT"
 git -c core.autocrlf=false checkout -q FETCH_HEAD
 git apply --whitespace=nowarn "$here/ccc.patch"
-CGO_ENABLED=1 go build -trimpath -o apimain ./cmd
+# upstream does not keep go.sum complete; the versions are pinned by go.mod
+CGO_ENABLED=1 GOFLAGS=-mod=mod go build -trimpath -o apimain ./cmd
 echo "built $out/apimain"
