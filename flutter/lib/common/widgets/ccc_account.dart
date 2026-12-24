@@ -19,6 +19,10 @@ import '../../utils/http_service.dart' as http;
 /// Must match `OPTION_DEVICE_SECRET` in `src/ccc_account.rs`.
 const kCccOptionDeviceSecret = 'ccc-device-secret';
 
+/// "N" on a device turns off password-less access from its account.
+/// Must match `OPTION_ALLOW_ACCOUNT_ACCESS` in `src/ccc_account.rs`.
+const kCccOptionAllowAccountAccess = 'ccc-allow-account-access';
+
 const kCccSceneRegister = 'register';
 const kCccSceneReset = 'reset';
 
@@ -114,6 +118,29 @@ class CccAccount {
       throw CccAccountError('NETWORK', translate('network_error_tip'));
     }
     return parseResponse(resp.statusCode, decode_http_response(resp));
+  }
+
+  /// The devices signed in to the current account, as the account server lists
+  /// them. Empty when nobody is signed in.
+  static Future<List<dynamic>> devices() async {
+    final token = bind.mainGetLocalOption(key: 'access_token');
+    if (token.isEmpty) return [];
+    final url = (await bind.mainGetApiServer()).trim();
+    if (url.isEmpty) {
+      throw CccAccountError('NO_SERVER', translate('network_error_tip'));
+    }
+    final http.Response resp;
+    try {
+      resp = await http.get(Uri.parse('$url/api/ccc/devices'), headers: {
+        'Accept-Language': _preferChinese() ? 'zh-CN' : 'en',
+        'Authorization': 'Bearer $token',
+      });
+    } catch (e) {
+      throw CccAccountError('NETWORK', translate('network_error_tip'));
+    }
+    final list =
+        parseResponse(resp.statusCode, decode_http_response(resp))['data'];
+    return list is List ? list : [];
   }
 
   static Future<void> sendEmailCode(String email, String scene) async {

@@ -189,7 +189,10 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
 /// Connection page for connecting to a remote peer.
 class ConnectionPage extends StatefulWidget {
-  const ConnectionPage({Key? key}) : super(key: key);
+  const ConnectionPage({Key? key, this.header}) : super(key: key);
+
+  /// CCC: shown to the left of the remote ID box.
+  final Widget? header;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -310,7 +313,9 @@ class _ConnectionPageState extends State<ConnectionPage>
             child: Column(
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (widget.header != null) widget.header!,
                 Flexible(child: _buildRemoteIDTextField(context)),
               ],
             ).marginOnly(top: 22),
