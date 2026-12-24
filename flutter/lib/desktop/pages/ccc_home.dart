@@ -21,7 +21,7 @@ enum CccConnectKind { desktop, fileTransfer, viewCamera, terminal, tcpTunneling 
 typedef CccConnect = void Function(
     BuildContext context, CccDevice device, CccConnectKind kind);
 
-void _cccConnect(BuildContext context, CccDevice device, CccConnectKind kind) {
+void cccConnectDevice(BuildContext context, CccDevice device, CccConnectKind kind) {
   connect(context, device.id,
       isFileTransfer: kind == CccConnectKind.fileTransfer,
       isViewCamera: kind == CccConnectKind.viewCamera,
@@ -29,7 +29,7 @@ void _cccConnect(BuildContext context, CccDevice device, CccConnectKind kind) {
       isTcpTunneling: kind == CccConnectKind.tcpTunneling);
 }
 
-IconData _platformIcon(String platform) {
+IconData cccPlatformIcon(String platform) {
   switch (platform) {
     case kPeerPlatformAndroid:
       return Icons.phone_android;
@@ -42,7 +42,7 @@ IconData _platformIcon(String platform) {
   }
 }
 
-const _onlineColor = Color(0xFF32BEA6);
+const kCccOnlineColor = Color(0xFF32BEA6);
 
 class CccHome extends StatefulWidget {
   /// The prompts of the stock home page (install, upgrade, permissions).
@@ -153,7 +153,7 @@ class _CccHomeState extends State<CccHome> {
                     device: device,
                     online: onlineIds.contains(device.id),
                     isLocal: device.id == localId,
-                    onConnect: widget.onConnect ?? _cccConnect,
+                    onConnect: widget.onConnect ?? cccConnectDevice,
                   );
                 }),
               ],
@@ -237,7 +237,7 @@ class _CccHomeState extends State<CccHome> {
         for (final d in devices)
           _NavItem(
             key: ValueKey('ccc-device-${d.id}'),
-            leading: _PlatformBadge(
+            leading: CccPlatformBadge(
                 platform: d.platform, online: onlineIds.contains(d.id)),
             label: d.name,
             tag: d.id == localId ? translate('This device') : null,
@@ -387,7 +387,7 @@ class _NavItem extends StatelessWidget {
                             width: 6,
                             height: 6,
                             decoration: const BoxDecoration(
-                                color: _onlineColor, shape: BoxShape.circle),
+                                color: kCccOnlineColor, shape: BoxShape.circle),
                           ),
                         )
                       : null,
@@ -430,11 +430,12 @@ class _NavItem extends StatelessWidget {
   }
 }
 
-class _PlatformBadge extends StatelessWidget {
+class CccPlatformBadge extends StatelessWidget {
   final String platform;
   final bool online;
-  static const double size = 22;
-  const _PlatformBadge({Key? key, required this.platform, required this.online})
+  final double size;
+  const CccPlatformBadge(
+      {Key? key, required this.platform, required this.online, this.size = 22})
       : super(key: key);
 
   @override
@@ -446,7 +447,7 @@ class _PlatformBadge extends StatelessWidget {
         color: online ? MyTheme.accent : Colors.grey.withOpacity(0.55),
         borderRadius: BorderRadius.circular(size * 0.24),
       ),
-      child: Icon(_platformIcon(platform),
+      child: Icon(cccPlatformIcon(platform),
           size: size * 0.64, color: Colors.white),
     );
   }
@@ -606,7 +607,7 @@ class _StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = online ? _onlineColor : Colors.grey;
+    final color = online ? kCccOnlineColor : Colors.grey;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
@@ -677,7 +678,7 @@ class _HeroState extends State<_Hero> {
               Positioned(
                 right: -36,
                 bottom: -52,
-                child: Icon(_platformIcon(widget.device.platform),
+                child: Icon(cccPlatformIcon(widget.device.platform),
                     size: 230, color: Colors.white.withOpacity(0.13)),
               ),
               if (enabled)
