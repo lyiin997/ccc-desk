@@ -1,0 +1,43 @@
+name: Publish CCC dev kit
+
+# Publishes the generated flutter_rust_bridge files of an earlier full build (SOURCE_RUN_ID)
+# as a prerelease, so a local checkout can build without running the pinned codegen.
+# Push the branch ccc-devkit to run it.
+on:
+  push:
+    branches:
+      - ccc-devkit
+
+env:
+  TAG_NAME: "ccc-devkit"
+  SOURCE_RUN_ID: "51443869224"
+
+jobs:
+  devkit:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./bridge
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Pack
+        run: |
+          find bridge -type f | sort
+          tar -C bridge -czf bridge-1.5.5.tar.gz .
+          sha256sum bridge-1.5.5.tar.gz
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+        with:
+          prerelease: true
+          tag_name: ${{ env.TAG_NAME }}
+          name: CCC dev kit
+          body: Generated bridge files for local development builds of CCC 1.5.5.
+          files: bridge-1.5.5.tar.gz
