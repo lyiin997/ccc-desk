@@ -73,9 +73,11 @@ class _CccHomeState extends State<CccHome> {
   /// The chosen device ID; null shows the connect-by-ID page.
   String? _selected;
 
-  /// Until the user picks something, the first other device gets chosen.
+  /// Until the user picks something, a device is chosen for them: one that is
+  /// online if there is one, else the first other device.
   bool _userPicked = false;
   Worker? _devicesWatch;
+  Worker? _onlineWatch;
   late final Widget _assistPage;
 
   CccDevicesModel get _model => widget.model ?? cccDevices;
@@ -86,12 +88,14 @@ class _CccHomeState extends State<CccHome> {
     _assistPage = widget.assistBuilder(const CccLocalIdCard());
     _model.start();
     _devicesWatch = ever(_model.devices, (_) => _onDevicesChanged());
+    _onlineWatch = ever(_model.onlineIds, (_) => _onDevicesChanged());
     _onDevicesChanged();
   }
 
   @override
   void dispose() {
     _devicesWatch?.dispose();
+    _onlineWatch?.dispose();
     super.dispose();
   }
 
@@ -102,9 +106,12 @@ class _CccHomeState extends State<CccHome> {
       next = null;
       _userPicked = false;
     }
-    if (next == null && !_userPicked) {
-      next = _model.devices
-          .firstWhereOrNull((d) => d.id != _model.localId.value)
+    if (!_userPicked && (next == null || !_model.isOnline(next))) {
+      final others =
+          _model.devices.where((d) => d.id != _model.localId.value).toList();
+      next = (others.firstWhereOrNull((d) => _model.isOnline(d.id)) ??
+              others.firstWhereOrNull((d) => d.id == next) ??
+              others.firstOrNull)
           ?.id;
     }
     if (next != _selected) {

@@ -61,6 +61,18 @@ fn parse_verify_response(status: u16, body: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// The account token as the ID server gets to see it: not at all.
+///
+/// Upstream hands the token of a signed-in user to its own ID server, and before that
+/// waits for a key exchange with the server so the token does not travel in the clear.
+/// The open-source ID server we run has no use for the token and does not do that key
+/// exchange: a signed-in device would wait for it until it timed out, and no connection
+/// would ever start ("Failed to secure tcp: deadline has elapsed"). The token is for the
+/// account server only, which is reached over HTTPS.
+pub fn rendezvous_token() -> String {
+    String::new()
+}
+
 /// Controlling side: asks for a ticket to reach `peer_id`.
 ///
 /// Returns the bytes to send as the login password, or `None` when this device is not
@@ -160,6 +172,13 @@ async fn verify_ticket(ticket: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn id_server_never_sees_the_account_token() {
+        // A non-empty token makes the client wait for a key exchange our ID server
+        // does not do, which fails every connection of a signed-in device.
+        assert!(rendezvous_token().is_empty());
+    }
     use hbb_common::tokio;
 
     #[test]

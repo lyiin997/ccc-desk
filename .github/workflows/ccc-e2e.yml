@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: ccc-e2e
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   APK: CCC-1.5.5-x86_64.apk

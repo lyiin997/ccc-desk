@@ -215,6 +215,28 @@ void main() {
       await close(tester);
     });
 
+    testWidgets('until the user picks one, a device that is online is opened',
+        (tester) async {
+      await open(tester);
+      await logIn(tester);
+      expect(find.text('home-pc'), findsNWidgets(2));
+
+      // The phone comes online while the first device is off: show the phone.
+      model.applyOnlineEvent({'onlines': _phoneId, 'offlines': ''});
+      await tester.pump();
+      expect(find.text('pixel'), findsNWidgets(2));
+      expect(find.text('home-pc'), findsOneWidget);
+
+      // A choice of the user stays, online or not.
+      await tester.tap(find.byKey(const ValueKey('ccc-device-$_homeId')));
+      await tester.pump();
+      expect(find.text('home-pc'), findsNWidgets(2));
+      model.applyOnlineEvent({'onlines': _phoneId, 'offlines': ''});
+      await tester.pump();
+      expect(find.text('home-pc'), findsNWidgets(2));
+      await close(tester);
+    });
+
     testWidgets('signed in, it lists the devices and opens the first other one',
         (tester) async {
       await open(tester);
