@@ -9,6 +9,10 @@ on:
     paths-ignore:
       - "README.md"
       - "docs/**"
+      # the end-to-end test and the account server sources do not change the client
+      - "ccc/e2e/**"
+      - "ccc/account-server/**"
+      - ".github/workflows/ccc-e2e.yml"
   workflow_dispatch:
 
 jobs:
