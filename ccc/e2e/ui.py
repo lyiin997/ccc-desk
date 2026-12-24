@@ -6,6 +6,7 @@
   ui.py SERIAL wait REGEX [SECONDS]      wait for a match (default 30 s)
   ui.py SERIAL gone REGEX [SECONDS]      wait until nothing matches
   ui.py SERIAL tap REGEX [SECONDS]       wait for a match and tap its centre
+  ui.py SERIAL tapany REGEX...           tap the first of several that is on screen now
   ui.py SERIAL type FIELD TEXT           tap a text field and type; FIELD is its number
                                          (0-based) or a REGEX for its label
   ui.py SERIAL checked                   exit 0 when a switch on screen is on
@@ -135,6 +136,17 @@ def main():
     if cmd == "checked":
         on = [n for n, _, _ in nodes(tree(serial)) if n.get("class", "").endswith("Switch") and n.get("checked") == "true"]
         return 0 if on else 1
+    if cmd == "tapany":
+        root = tree(serial)
+        for regex in rest:
+            hit = find(root, regex, skip)
+            if hit:
+                _, _, label, (x1, y1, x2, y2) = hit
+                adb(serial, "shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                log(serial, "tap %r -> %r" % (regex, label.replace("\n", " | ")[:80]))
+                time.sleep(1)
+                return 0
+        return 1
     if cmd == "has":
         return 0 if find(tree(serial), rest[0], skip) else 1
     if cmd in ("wait", "tap", "gone"):

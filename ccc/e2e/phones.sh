@@ -92,15 +92,16 @@ login() {
 share() {
   local s=$1 i
   ui "$s" tap 'Allow remote control of this device' 30 || return 1
-  for i in $(seq 1 25); do
+  local quiet=0
+  for i in $(seq 1 30); do
     sleep 2
     ui "$s" shot "share-$i"
-    if ui "$s" has '(?i)^start now$'; then ui "$s" tap '(?i)^start now$' 3
-    elif ui "$s" has '(?i)^use this folder$'; then ui "$s" tap '(?i)^use this folder$' 3
-    elif ui "$s" has '(?i)^allow$'; then ui "$s" tap '(?i)^allow$' 3
-    elif ui "$s" has ' storage$'; then ui "$s" tap ' storage$' 3
-    elif ui "$s" has '^OK$'; then ui "$s" tap '^OK$' 3
-    elif ui "$s" checked; then note "$s shares its screen"; return 0
+    if ui "$s" tapany '(?i)^start now$' '(?i)^use this folder$' '(?i)^allow$' '^Choose folder$' ' storage$' '^OK$'; then
+      quiet=0
+    elif ui "$s" checked; then
+      # on, and nothing left to answer
+      quiet=$((quiet + 1))
+      if [ "$quiet" -ge 2 ]; then note "$s shares its screen"; return 0; fi
     fi
   done
   return 1
