@@ -74,6 +74,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/e2e-out"
+          exec > >(tee -a "$GITHUB_WORKSPACE/e2e-out/sandbox.log") 2>&1
           sb="$RUNNER_TEMP/sandbox"
           mkdir -p "$sb/id"
           # ID and relay server: the official release
@@ -108,16 +110,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # the job log needs a sign-in to read, so what this step prints goes into the results
+          exec > >(tee -a "$E2E_OUT/boot.log") 2>&1
           sdk=${ANDROID_HOME:-/usr/local/lib/android/sdk}
           tools="$sdk/cmdline-tools/latest/bin"
+          # avdmanager and the emulator do not agree on the default folder
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          ls "$sdk" "$sdk/cmdline-tools" || true
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           export PATH="$sdk/platform-tools:$PATH"
           yes | "$tools/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" | grep -v "^\[" || true
           port=5554
           for n in a b; do
-            echo no | "$tools/avdmanager" create avd -f -n "phone-$n" -k "$SYSTEM_IMAGE" -d pixel_2 >/dev/null
-            echo "hw.keyboard=yes" >> "$HOME/.android/avd/phone-$n.avd/config.ini"
+            echo no | "$tools/avdmanager" create avd -f -n "phone-$n" -k "$SYSTEM_IMAGE" -d pixel_2
+            echo "hw.keyboard=yes" >> "$ANDROID_AVD_HOME/phone-$n.avd/config.ini"
             nohup "$sdk/emulator/emulator" -avd "phone-$n" -port "$port" -no-window -no-audio \
               -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 \
               >"$E2E_OUT/emulator-$n.log" 2>&1 &
@@ -135,7 +144,7 @@ jobs:
 
       - name: Run the test
         shell: bash
-        run: bash ccc/e2e/phones.sh
+        run: bash ccc/e2e/phones.sh 2>&1 | tee -a "$E2E_OUT/test.log"; exit "${PIPESTATUS[0]}"
 
       - name: Collect the logs
         if: always()
