@@ -27,6 +27,9 @@ finish() {
   for s in "$A" "$B"; do
     ui "$s" shot end
     adb -s "$s" logcat -d >"$E2E_OUT/logcat-${s#emulator-}.txt" 2>/dev/null
+    # the app writes its own log to files
+    adb -s "$s" shell "cd / && tar -cf /data/local/tmp/ccc-logs.tar \$(find sdcard/Android/media sdcard/Android/data/$PKG data/data/$PKG -type f -name '*.log' 2>/dev/null)" >/dev/null 2>&1
+    adb -s "$s" pull /data/local/tmp/ccc-logs.tar "$E2E_OUT/applog-${s#emulator-}.tar" >/dev/null 2>&1
   done
   cp "$SANDBOX/runtime/log.txt" "$E2E_OUT/account-server.log" 2>/dev/null
   grep -h "ccc: " "$E2E_OUT/account-server.log" | sed -E 's/ \(github.*//' | tee -a "$E2E_OUT/steps.log"
@@ -117,11 +120,12 @@ share "$B" || fail "phone B could not turn on screen sharing"
 
 note "phone A: sign in"
 login "$A" || fail "phone A could not sign in"
-ui "$A" wait 'Online' 150 --not 'This device' || fail "phone A does not see phone B online in My devices"
+seen_online=yes
+ui "$A" wait 'Online' 60 --not 'This device' || seen_online=no
 ui "$A" shot devices
 
-note "phone A: open phone B from My devices"
-ui "$A" tap 'Online' 5 --not 'This device' || fail "could not tap phone B in My devices"
+note "phone A: open phone B from My devices (shown online: $seen_online)"
+ui "$A" tap '(Online|Offline)  ' 5 --not 'This device' || fail "could not tap phone B in My devices"
 for i in 1 2 3 4 5 6; do
   sleep 5
   ui "$A" shot "connect-$i"
@@ -132,6 +136,7 @@ ui "$B" shot controlled
 grep -q "ccc: ticket for user" "$SANDBOX/runtime/log.txt" || fail "phone A did not ask the account server for a ticket"
 grep -q "ccc: ticket accepted" "$SANDBOX/runtime/log.txt" || fail "phone B did not accept the ticket"
 if ui "$A" has '(?i)password'; then fail "phone A was asked for a password"; fi
+[ "$seen_online" = yes ] || fail "it connected, but My devices on phone A never showed phone B as online"
 
 note "PASSED: phone A opened phone B without a password"
 echo "::notice title=CCC end-to-end::passed: phone A opened phone B without a password"
