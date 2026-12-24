@@ -1,0 +1,159 @@
+name: CCC end-to-end test
+
+# Two Android emulators sign in to one account on a sandbox of our servers
+# (ID/relay server + the account server of ccc/account-server); one phone must
+# then open the other from "My devices" without a password. See ccc/e2e.
+#
+# The screenshots and logs of the last run are published as e2e-results.zip in
+# the "ccc-e2e" release, so they can be read without signing in.
+on:
+  push:
+    branches:
+      - ccc
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ccc-e2e
+  cancel-in-progress: true
+
+env:
+  APK: CCC-1.5.5-x86_64.apk
+  RELEASE_TAG: ccc-1.5.5
+  SYSTEM_IMAGE: system-images;android-30;default;x86_64
+
+jobs:
+  phones:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 50
+
+      - name: Wait for the apk built from this commit
+        shell: bash
+        run: |
+          # The client build (ccc-build.yml) runs beside this workflow and takes a while.
+          # The apk has to be newer than the last commit that changed the client.
+          since=$(git log -1 --format=%cI -- . ':!ccc/e2e' ':!ccc/account-server' \
+            ':!.github/workflows/ccc-e2e.yml' ':!README.md' ':!docs')
+          since=$(date -u -d "$since" +%s)
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}"
+          for i in $(seq 1 100); do
+            curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "$api" -o release.json || true
+            at=$(jq -r --arg n "$APK" '.assets[]? | select(.name == $n) | .updated_at' release.json 2>/dev/null | head -1)
+            if [ -n "$at" ] && [ "$(date -u -d "$at" +%s)" -ge "$since" ]; then
+              url=$(jq -r --arg n "$APK" '.assets[] | select(.name == $n) | .browser_download_url' release.json | head -1)
+              echo "apk published $at"
+              curl -fsSL -o app.apk "$url"
+              ls -l app.apk
+              mkdir -p e2e-out
+              echo "apk $APK published $at; commit $GITHUB_SHA; run $GITHUB_RUN_NUMBER" > e2e-out/run.txt
+              exit 0
+            fi
+            echo "waiting for $APK newer than $(date -u -d "@$since" +%FT%TZ) (now: ${at:-none})"
+            sleep 60
+          done
+          echo "::error title=CCC end-to-end::no apk for this commit was published"
+          exit 1
+
+      - name: Build the account server
+        shell: bash
+        run: |
+          go version
+          bash ccc/account-server/build.sh "$RUNNER_TEMP/account-server"
+
+      - name: Start the sandbox servers
+        shell: bash
+        run: |
+          set -euo pipefail
+          sb="$RUNNER_TEMP/sandbox"
+          mkdir -p "$sb/id"
+          # ID and relay server: the official release
+          url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+            https://api.github.com/repos/rustdesk/rustdesk-server/releases/latest |
+            jq -r '.assets[] | select(.name | test("linux-amd64.*zip$")) | .browser_download_url' | head -1)
+          echo "ID server: $url"
+          curl -fsSL -o "$sb/id.zip" "$url"
+          unzip -q -j "$sb/id.zip" -d "$sb/id"
+          chmod +x "$sb/id/hbbs" "$sb/id/hbbr"
+          # 10.0.2.2 is this machine as an emulator sees it
+          (cd "$sb/id" && nohup ./hbbr >hbbr.log 2>&1 &)
+          (cd "$sb/id" && nohup ./hbbs -r 10.0.2.2 >hbbs.log 2>&1 &)
+          for i in $(seq 1 30); do [ -s "$sb/id/id_ed25519.pub" ] && break; sleep 1; done
+          echo "KEY=$(cat "$sb/id/id_ed25519.pub")" >> "$GITHUB_ENV"
+          # account server
+          bash ccc/e2e/sandbox-api.sh prepare "$RUNNER_TEMP/account-server/apimain" "$RUNNER_TEMP/account-server" "$sb/api"
+          (cd "$sb/api" && nohup ./apimain >stdout.log 2>&1 &)
+          bash ccc/e2e/sandbox-api.sh seed "$sb/api"
+          echo "SANDBOX=$sb/api" >> "$GITHUB_ENV"
+          echo "E2E_OUT=$GITHUB_WORKSPACE/e2e-out" >> "$GITHUB_ENV"
+
+      - name: Enable KVM
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Boot two emulators
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          tools="$sdk/cmdline-tools/latest/bin"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$sdk/platform-tools:$PATH"
+          yes | "$tools/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" >/dev/null
+          port=5554
+          for n in a b; do
+            echo no | "$tools/avdmanager" create avd -f -n "phone-$n" -k "$SYSTEM_IMAGE" -d pixel_2 >/dev/null
+            echo "hw.keyboard=yes" >> "$HOME/.android/avd/phone-$n.avd/config.ini"
+            nohup "$sdk/emulator/emulator" -avd "phone-$n" -port "$port" -no-window -no-audio \
+              -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 \
+              >"$E2E_OUT/emulator-$n.log" 2>&1 &
+            port=$((port + 2))
+          done
+          for s in emulator-5554 emulator-5556; do
+            timeout 600 adb -s "$s" wait-for-device
+            for i in $(seq 1 300); do
+              [ "$(adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+              sleep 2
+            done
+            adb -s "$s" shell getprop ro.build.version.release
+            adb -s "$s" install -r app.apk
+          done
+
+      - name: Run the test
+        shell: bash
+        run: bash ccc/e2e/phones.sh
+
+      - name: Collect the logs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p e2e-out
+          cp "$RUNNER_TEMP"/sandbox/id/*.log e2e-out/ 2>/dev/null || true
+          cp "$RUNNER_TEMP"/sandbox/api/stdout.log e2e-out/account-server-stdout.log 2>/dev/null || true
+          [ -f e2e-out/account-server.log ] || cp "$RUNNER_TEMP"/sandbox/api/runtime/log.txt e2e-out/account-server.log 2>/dev/null || true
+          echo "job status: ${{ job.status }}" >> e2e-out/run.txt
+          rm -f e2e-out/CCC2.toml e2e-out/CCC_local.toml
+          zip -q -r e2e-results.zip e2e-out
+          ls -l e2e-results.zip
+
+      - name: Publish the results
+        if: always()
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+        with:
+          prerelease: true
+          tag_name: ccc-e2e
+          name: End-to-end test results
+          body: Screenshots and logs of the last run of the end-to-end test (ccc/e2e).
+          files: e2e-results.zip

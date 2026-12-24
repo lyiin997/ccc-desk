@@ -1,0 +1,2398 @@
+diff --git a/cmd/apimain.go b/cmd/apimain.go
+index eddefb2..f0f3977 100644
+--- a/cmd/apimain.go
++++ b/cmd/apimain.go
+@@ -211,6 +211,8 @@ func InitGlobal() {
+ 	})
+ 	global.LoginLimiter.RegisterProvider(utils.B64StringCaptchaProvider{})
+ 	DatabaseAutoUpdate()
++	config.SmtpFile = config.SmtpFilePath(global.ConfigPath)
++	service.CccInit()
+ }
+ 
+ func DatabaseAutoUpdate() {
+diff --git a/cmd/ccc.go b/cmd/ccc.go
+new file mode 100644
+index 0000000..3f53e21
+--- /dev/null
++++ b/cmd/ccc.go
+@@ -0,0 +1,112 @@
++package main
++
++import (
++	"bufio"
++	"fmt"
++	"os"
++	"strconv"
++	"strings"
++
++	"github.com/lejianwen/rustdesk-api/v2/config"
++	"github.com/lejianwen/rustdesk-api/v2/global"
++	"github.com/lejianwen/rustdesk-api/v2/service"
++	"github.com/spf13/cobra"
++	"golang.org/x/term"
++)
++
++// "apimain ccc-smtp" asks for the mailbox that sends verification codes, proves it
++// works by sending a test mail, and only then saves it. The mailbox password is
++// typed here by the administrator and goes nowhere else.
++var cccSmtpCmd = &cobra.Command{
++	Use:   "ccc-smtp",
++	Short: "Set the mailbox that sends verification codes (interactive)",
++	// Needs neither the database nor the log file.
++	PersistentPreRun: func(cmd *cobra.Command, args []string) {},
++	Run: func(cmd *cobra.Command, args []string) {
++		if err := cccSmtpSetup(); err != nil {
++			fmt.Println("\n失败：" + err.Error())
++			fmt.Println("没有保存任何设置。")
++			os.Exit(1)
++		}
++	},
++}
++
++func init() {
++	rootCmd.AddCommand(cccSmtpCmd)
++}
++
++func cccAsk(r *bufio.Reader, prompt, def string) string {
++	if def != "" {
++		fmt.Printf("%s [%s]: ", prompt, def)
++	} else {
++		fmt.Printf("%s: ", prompt)
++	}
++	line, _ := r.ReadString('\n')
++	line = strings.TrimSpace(line)
++	if line == "" {
++		return def
++	}
++	return line
++}
++
++func cccSmtpSetup() error {
++	path := config.SmtpFilePath(global.ConfigPath)
++	r := bufio.NewReader(os.Stdin)
++
++	fmt.Println("设置发送验证码的邮箱")
++	fmt.Println("  QQ 邮箱    smtp.qq.com      465")
++	fmt.Println("  163 邮箱   smtp.163.com     465")
++	fmt.Println("  Gmail      smtp.gmail.com   465")
++	fmt.Println("密码处填的是邮箱的「授权码 / 应用专用密码」，不是邮箱登录密码。")
++	fmt.Println()
++
++	cfg := config.Smtp{}
++	cfg.Host = cccAsk(r, "SMTP 服务器", "smtp.qq.com")
++	port, err := strconv.Atoi(cccAsk(r, "端口", "465"))
++	if err != nil || port <= 0 || port > 65535 {
++		return fmt.Errorf("端口不正确")
++	}
++	cfg.Port = port
++	cfg.Username = cccAsk(r, "发信邮箱地址", "")
++	if _, err = service.CccNormalizeEmail(cfg.Username); err != nil {
++		return fmt.Errorf("发信邮箱地址不正确")
++	}
++	cfg.From = cfg.Username
++
++	fmt.Print("授权码（输入时不显示）: ")
++	var pass []byte
++	if term.IsTerminal(int(os.Stdin.Fd())) {
++		pass, err = term.ReadPassword(int(os.Stdin.Fd()))
++		fmt.Println()
++		if err != nil {
++			return err
++		}
++	} else {
++		line, _ := r.ReadString('\n')
++		pass = []byte(strings.TrimRight(line, "\r\n"))
++	}
++	cfg.Password = strings.TrimSpace(string(pass))
++	if strings.HasSuffix(strings.ToLower(cfg.Host), "gmail.com") {
++		// Google shows app passwords in groups of four separated by spaces.
++		cfg.Password = strings.ReplaceAll(cfg.Password, " ", "")
++	}
++	if cfg.Password == "" {
++		return fmt.Errorf("授权码不能为空")
++	}
++	cfg.FromName = cccAsk(r, "发件人显示名称", "CCC 远程")
++	to := cccAsk(r, "测试邮件发到哪个邮箱", cfg.Username)
++	if to, err = service.CccNormalizeEmail(to); err != nil {
++		return fmt.Errorf("测试邮箱地址不正确")
++	}
++
++	fmt.Println("\n正在发送测试邮件…")
++	if err = service.CccSendTestMail(cfg, to); err != nil {
++		return fmt.Errorf("测试邮件没有发出去：%v", err)
++	}
++	if err = config.SaveSmtpFile(path, cfg); err != nil {
++		return fmt.Errorf("测试邮件已发出，但保存设置失败：%v", err)
++	}
++	fmt.Println("测试邮件已发出，请到 " + to + " 查收（也看看垃圾邮件箱）。")
++	fmt.Println("设置已保存到 " + path + "，立即生效，不需要重启服务。")
++	return nil
++}
+diff --git a/config/ccc.go b/config/ccc.go
+new file mode 100644
+index 0000000..43910fe
+--- /dev/null
++++ b/config/ccc.go
+@@ -0,0 +1,80 @@
++package config
++
++import (
++	"os"
++	"strconv"
++	"strings"
++)
++
++// Smtp is the outgoing mailbox used for e-mail verification codes.
++// Every value can also be supplied through the environment
++// (RUSTDESK_API_SMTP_HOST, _PORT, _USERNAME, _PASSWORD, _FROM, _FROM_NAME, _TLS),
++// so the mailbox password does not have to be written into config.yaml.
++type Smtp struct {
++	Host     string `mapstructure:"host"`
++	Port     int    `mapstructure:"port"`
++	Username string `mapstructure:"username"`
++	Password string `mapstructure:"password"`
++	From     string `mapstructure:"from"`
++	FromName string `mapstructure:"from-name"`
++	// Tls: "ssl" (implicit TLS, usually port 465), "starttls" (usually port 587).
++	// Empty means: decide by port.
++	Tls string `mapstructure:"tls"`
++}
++
++// Ccc holds the switches of the CCC additions.
++type Ccc struct {
++	// EmailRegister enables registration with an e-mail verification code.
++	EmailRegister bool `mapstructure:"email-register"`
++	// AccountAccess enables password-less access between devices of one account.
++	AccountAccess bool `mapstructure:"account-access"`
++}
++
++func envOr(key, cur string) string {
++	if v := strings.TrimSpace(os.Getenv("RUSTDESK_API_SMTP_" + key)); v != "" {
++		return v
++	}
++	return cur
++}
++
++// Resolved returns the SMTP settings with environment overrides and defaults applied.
++func (s Smtp) Resolved() Smtp {
++	r := s.withFile(SmtpFile)
++	r.Host = envOr("HOST", r.Host)
++	r.Username = envOr("USERNAME", r.Username)
++	if v := os.Getenv("RUSTDESK_API_SMTP_PASSWORD"); v != "" {
++		r.Password = v
++	}
++	r.From = envOr("FROM", r.From)
++	r.FromName = envOr("FROM_NAME", r.FromName)
++	r.Tls = strings.ToLower(envOr("TLS", r.Tls))
++	if v := envOr("PORT", ""); v != "" {
++		if p, err := strconv.Atoi(v); err == nil {
++			r.Port = p
++		}
++	}
++	if r.From == "" {
++		r.From = r.Username
++	}
++	if r.Port == 0 {
++		if r.Tls == "starttls" {
++			r.Port = 587
++		} else {
++			r.Port = 465
++		}
++	}
++	if r.Tls == "" {
++		if r.Port == 465 {
++			r.Tls = "ssl"
++		} else {
++			r.Tls = "starttls"
++		}
++	}
++	return r
++}
++
++// Ready reports whether enough is configured to send mail.
++func (s Smtp) Ready() bool {
++	r := s.Resolved()
++	return r.Host != "" && r.Username != "" && r.Password != "" && r.From != ""
++}
+diff --git a/config/ccc_chown_unix.go b/config/ccc_chown_unix.go
+new file mode 100644
+index 0000000..e9c87f2
+--- /dev/null
++++ b/config/ccc_chown_unix.go
+@@ -0,0 +1,18 @@
++//go:build !windows
++
++package config
++
++import (
++	"os"
++	"syscall"
++)
++
++func chownLikeDir(path, dir string) {
++	fi, err := os.Stat(dir)
++	if err != nil {
++		return
++	}
++	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
++		_ = os.Chown(path, int(st.Uid), int(st.Gid))
++	}
++}
+diff --git a/config/ccc_chown_windows.go b/config/ccc_chown_windows.go
+new file mode 100644
+index 0000000..466e5af
+--- /dev/null
++++ b/config/ccc_chown_windows.go
+@@ -0,0 +1,5 @@
++//go:build windows
++
++package config
++
++func chownLikeDir(path, dir string) {}
+diff --git a/config/ccc_smtpfile.go b/config/ccc_smtpfile.go
+new file mode 100644
+index 0000000..3ba2baa
+--- /dev/null
++++ b/config/ccc_smtpfile.go
+@@ -0,0 +1,93 @@
++package config
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++)
++
++// SmtpFile is an optional JSON file whose values override the smtp section of
++// config.yaml. It is written by "apimain ccc-smtp" and read again on every use, so a
++// new mailbox takes effect without restarting the service.
++var SmtpFile string
++
++// SmtpFilePath is where the mailbox settings live for a given config.yaml.
++func SmtpFilePath(configPath string) string {
++	if configPath == "" {
++		configPath = DefaultConfig
++	}
++	return filepath.Join(filepath.Dir(configPath), "smtp.json")
++}
++
++type smtpFileData struct {
++	Host     string `json:"host"`
++	Port     int    `json:"port"`
++	Username string `json:"username"`
++	Password string `json:"password"`
++	From     string `json:"from"`
++	FromName string `json:"from_name"`
++	Tls      string `json:"tls"`
++}
++
++// withFile returns s with the non-empty values of the file laid over it.
++func (s Smtp) withFile(path string) Smtp {
++	if path == "" {
++		return s
++	}
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		return s
++	}
++	var d smtpFileData
++	if json.Unmarshal(raw, &d) != nil {
++		return s
++	}
++	if d.Host != "" {
++		s.Host = d.Host
++	}
++	if d.Port != 0 {
++		s.Port = d.Port
++	}
++	if d.Username != "" {
++		s.Username = d.Username
++	}
++	if d.Password != "" {
++		s.Password = d.Password
++	}
++	if d.From != "" {
++		s.From = d.From
++	}
++	if d.FromName != "" {
++		s.FromName = d.FromName
++	}
++	if d.Tls != "" {
++		s.Tls = d.Tls
++	}
++	return s
++}
++
++// SaveSmtpFile writes the settings readable by the owner only, and hands the file to
++// the owner of its directory, so the service can read what root has written.
++func SaveSmtpFile(path string, s Smtp) error {
++	raw, err := json.MarshalIndent(smtpFileData{
++		Host: s.Host, Port: s.Port, Username: s.Username, Password: s.Password,
++		From: s.From, FromName: s.FromName, Tls: s.Tls,
++	}, "", "  ")
++	if err != nil {
++		return err
++	}
++	tmp := path + ".tmp"
++	if err = os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
++		return err
++	}
++	if err = os.Chmod(tmp, 0o600); err != nil {
++		_ = os.Remove(tmp)
++		return err
++	}
++	chownLikeDir(tmp, filepath.Dir(path))
++	if err = os.Rename(tmp, path); err != nil {
++		_ = os.Remove(tmp)
++		return err
++	}
++	return nil
++}
+diff --git a/config/config.go b/config/config.go
+index cd40d10..618c37b 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -47,6 +47,8 @@ type Config struct {
+ 	Rustdesk   Rustdesk
+ 	Proxy      Proxy
+ 	Ldap       Ldap
++	Smtp       Smtp
++	Ccc        Ccc
+ }
+ 
+ func (a *Admin) Init() {
+diff --git a/go.mod b/go.mod
+index 017f912..cf71949 100644
+--- a/go.mod
++++ b/go.mod
+@@ -27,6 +27,7 @@ require (
+ 	github.com/swaggo/swag v1.16.3
+ 	golang.org/x/crypto v0.33.0
+ 	golang.org/x/oauth2 v0.23.0
++	golang.org/x/term v0.29.0
+ 	golang.org/x/text v0.22.0
+ 	gorm.io/driver/mysql v1.5.7
+ 	gorm.io/driver/postgres v1.6.0
+diff --git a/http/controller/api/ccc.go b/http/controller/api/ccc.go
+new file mode 100644
+index 0000000..adeecbe
+--- /dev/null
++++ b/http/controller/api/ccc.go
+@@ -0,0 +1,243 @@
++package api
++
++import (
++	"net/http"
++	"strings"
++
++	"github.com/gin-gonic/gin"
++	"github.com/lejianwen/rustdesk-api/v2/global"
++	"github.com/lejianwen/rustdesk-api/v2/service"
++)
++
++// Ccc serves the CCC additions: e-mail registration and same-account access.
++type Ccc struct {
++}
++
++var cccMessagesZh = map[string]string{
++	"PARAMS_ERROR":         "请求参数不正确",
++	"FEATURE_DISABLED":     "该功能未开启",
++	"MAIL_NOT_CONFIGURED":  "服务器还没有配置发信邮箱，请联系管理员",
++	"MAIL_SEND_FAILED":     "验证码邮件发送失败，请稍后再试",
++	"EMAIL_INVALID":        "邮箱格式不正确",
++	"EMAIL_EXISTS":         "这个邮箱已经注册过了",
++	"EMAIL_NOT_FOUND":      "这个邮箱还没有注册",
++	"CODE_TOO_FREQUENT":    "发送太频繁，请 1 分钟后再试",
++	"CODE_LIMIT_REACHED":   "验证码发送次数已达上限，请稍后再试",
++	"CODE_WRONG":           "验证码不正确",
++	"CODE_EXPIRED":         "验证码已失效，请重新获取",
++	"SCENE_INVALID":        "请求参数不正确",
++	"PASSWORD_INVALID":     "密码长度需要 8 到 32 位",
++	"DEVICE_INVALID":       "设备信息不正确",
++	"DEVICE_LIMIT_REACHED": "这个账号登录的设备太多了，请先在不用的设备上退出登录",
++	"TICKET_INVALID":       "访问凭据无效或已过期",
++	"NOT_SAME_ACCOUNT":     "对方设备没有登录同一个账号",
++	"SERVER_ERROR":         "服务器内部错误",
++}
++
++var cccMessagesEn = map[string]string{
++	"PARAMS_ERROR":         "Invalid request",
++	"FEATURE_DISABLED":     "This feature is turned off",
++	"MAIL_NOT_CONFIGURED":  "The server has no outgoing mailbox yet, please contact the administrator",
++	"MAIL_SEND_FAILED":     "Could not send the verification mail, please try again later",
++	"EMAIL_INVALID":        "Invalid e-mail address",
++	"EMAIL_EXISTS":         "This e-mail address is already registered",
++	"EMAIL_NOT_FOUND":      "This e-mail address is not registered",
++	"CODE_TOO_FREQUENT":    "Too many requests, please try again in a minute",
++	"CODE_LIMIT_REACHED":   "Too many verification mails, please try again later",
++	"CODE_WRONG":           "Wrong verification code",
++	"CODE_EXPIRED":         "The verification code has expired, please request a new one",
++	"SCENE_INVALID":        "Invalid request",
++	"PASSWORD_INVALID":     "The password must be 8 to 32 characters long",
++	"DEVICE_INVALID":       "Invalid device",
++	"DEVICE_LIMIT_REACHED": "Too many devices are signed in to this account, please sign out on one you no longer use",
++	"TICKET_INVALID":       "The access ticket is invalid or expired",
++	"NOT_SAME_ACCOUNT":     "The other device is not signed in to the same account",
++	"SERVER_ERROR":         "Internal server error",
++}
++
++func cccFail(c *gin.Context, err error) {
++	code := "SERVER_ERROR"
++	if err != nil {
++		if _, ok := cccMessagesZh[err.Error()]; ok {
++			code = err.Error()
++		} else {
++			global.Logger.Warn("ccc: ", err)
++		}
++	}
++	msg := cccMessagesZh[code]
++	if lang := strings.ToLower(c.GetHeader("Accept-Language")); lang != "" && !strings.HasPrefix(lang, "zh") {
++		msg = cccMessagesEn[code]
++	}
++	status := http.StatusBadRequest
++	if code == "SERVER_ERROR" {
++		status = http.StatusInternalServerError
++	}
++	c.JSON(status, gin.H{"error": code, "message": msg})
++}
++
++type cccParamsError struct{}
++
++func (cccParamsError) Error() string { return "PARAMS_ERROR" }
++
++// Options tells clients which additions are available.
++func (ct *Ccc) Options(c *gin.Context) {
++	c.JSON(http.StatusOK, gin.H{
++		"email_register": global.Config.Ccc.EmailRegister,
++		"mail_ready":     global.Config.Smtp.Ready(),
++		"account_access": global.Config.Ccc.AccountAccess,
++	})
++}
++
++type cccEmailCodeForm struct {
++	Email string `json:"email"`
++	Scene string `json:"scene"`
++}
++
++// EmailCode mails a verification code.
++func (ct *Ccc) EmailCode(c *gin.Context) {
++	f := &cccEmailCodeForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	if f.Scene == "" {
++		f.Scene = service.CccSceneRegister
++	}
++	if err := service.Ccc.SendCode(f.Scene, f.Email, c.ClientIP()); err != nil {
++		cccFail(c, err)
++		return
++	}
++	c.JSON(http.StatusOK, gin.H{"ok": true})
++}
++
++type cccRegisterForm struct {
++	Email    string `json:"email"`
++	Code     string `json:"code"`
++	Password string `json:"password"`
++}
++
++// Register creates an account from a verified e-mail address.
++func (ct *Ccc) Register(c *gin.Context) {
++	f := &cccRegisterForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	u, err := service.Ccc.Register(f.Email, f.Code, f.Password)
++	if err != nil {
++		cccFail(c, err)
++		return
++	}
++	global.Logger.Infof("ccc: registered user %d from %s", u.Id, c.ClientIP())
++	c.JSON(http.StatusOK, gin.H{"ok": true, "username": u.Username})
++}
++
++// ResetPassword sets a new password with an e-mail code.
++func (ct *Ccc) ResetPassword(c *gin.Context) {
++	f := &cccRegisterForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	if err := service.Ccc.ResetPassword(f.Email, f.Code, f.Password); err != nil {
++		cccFail(c, err)
++		return
++	}
++	global.Logger.Infof("ccc: password reset from %s", c.ClientIP())
++	c.JSON(http.StatusOK, gin.H{"ok": true})
++}
++
++type cccDeviceForm struct {
++	Id     string `json:"id"`
++	Uuid   string `json:"uuid"`
++	Secret string `json:"secret"`
++	Name   string `json:"name"`
++	Os     string `json:"os"`
++}
++
++// DeviceBind is called by a device after it signed in.
++func (ct *Ccc) DeviceBind(c *gin.Context) {
++	f := &cccDeviceForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	u := service.AllService.UserService.CurUser(c)
++	// A device that still holds a valid secret keeps it.
++	if f.Secret != "" && service.Ccc.IsDeviceBound(u.Id, f.Id, f.Secret) {
++		service.Ccc.SetDeviceInfo(u.Id, f.Id, f.Name, f.Os)
++		c.JSON(http.StatusOK, gin.H{"ok": true, "secret": f.Secret})
++		return
++	}
++	secret, err := service.Ccc.BindDevice(u.Id, f.Id, f.Uuid)
++	if err != nil {
++		cccFail(c, err)
++		return
++	}
++	service.Ccc.SetDeviceInfo(u.Id, f.Id, f.Name, f.Os)
++	c.JSON(http.StatusOK, gin.H{"ok": true, "secret": secret})
++}
++
++// DeviceUnbind is called by a device when it signs out.
++func (ct *Ccc) DeviceUnbind(c *gin.Context) {
++	f := &cccDeviceForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	u := service.AllService.UserService.CurUser(c)
++	if err := service.Ccc.UnbindDevice(u.Id, f.Id, f.Secret); err != nil {
++		cccFail(c, err)
++		return
++	}
++	c.JSON(http.StatusOK, gin.H{"ok": true})
++}
++
++// Devices lists the devices signed in to the current account.
++func (ct *Ccc) Devices(c *gin.Context) {
++	u := service.AllService.UserService.CurUser(c)
++	list := service.Ccc.Devices(u.Id)
++	c.JSON(http.StatusOK, gin.H{"total": len(list), "data": list})
++}
++
++type cccTicketForm struct {
++	PeerId string `json:"peer_id"`
++	Ticket string `json:"ticket"`
++	Id     string `json:"id"`
++	Secret string `json:"secret"`
++}
++
++// Ticket issues an access ticket for one of the account's devices.
++func (ct *Ccc) Ticket(c *gin.Context) {
++	f := &cccTicketForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	u := service.AllService.UserService.CurUser(c)
++	ticket, err := service.Ccc.IssueTicket(u.Id, f.PeerId)
++	if err != nil {
++		global.Logger.Infof("ccc: no ticket for user %d to device %s: %v", u.Id, service.CccLogText(f.PeerId), err)
++		cccFail(c, err)
++		return
++	}
++	global.Logger.Infof("ccc: ticket for user %d to device %s", u.Id, service.CccLogText(f.PeerId))
++	c.JSON(http.StatusOK, gin.H{"ok": true, "ticket": ticket})
++}
++
++// TicketVerify is called by the controlled device to check a ticket it was shown.
++func (ct *Ccc) TicketVerify(c *gin.Context) {
++	f := &cccTicketForm{}
++	if err := c.ShouldBindJSON(f); err != nil {
++		cccFail(c, cccParamsError{})
++		return
++	}
++	u, err := service.Ccc.VerifyTicket(f.Ticket, f.Id, f.Secret)
++	if err != nil {
++		global.Logger.Infof("ccc: ticket refused at device %s: %v", service.CccLogText(f.Id), err)
++		cccFail(c, err)
++		return
++	}
++	global.Logger.Infof("ccc: ticket accepted at device %s for user %d", service.CccLogText(f.Id), u.Id)
++	c.JSON(http.StatusOK, gin.H{"ok": true, "user": u.Username})
++}
+diff --git a/http/controller/api/login.go b/http/controller/api/login.go
+index e2e3cb8..6e3f088 100644
+--- a/http/controller/api/login.go
++++ b/http/controller/api/login.go
+@@ -55,6 +55,12 @@ func (l *Login) Login(c *gin.Context) {
+ 	}
+ 
+ 	u := service.AllService.UserService.InfoByUsernamePassword(f.Username, f.Password)
++	if u.Id == 0 {
++		// CCC: accounts are e-mail addresses; forgive capitals and stray spaces.
++		if n := service.CccLoginName(f.Username); n != f.Username {
++			u = service.AllService.UserService.InfoByUsernamePassword(n, f.Password)
++		}
++	}
+ 
+ 	if u.Id == 0 {
+ 		loginLimiter.RecordFailedAttempt(clientIp)
+diff --git a/http/request/api/user.go b/http/request/api/user.go
+index b1a0d97..5a5a637 100644
+--- a/http/request/api/user.go
++++ b/http/request/api/user.go
+@@ -34,7 +34,7 @@ type LoginForm struct {
+ 	Id         string            `json:"id"  label:"id"`
+ 	Type       string            `json:"type"  label:"type"`
+ 	Uuid       string            `json:"uuid"  label:"uuid"`
+-	Username   string            `json:"username" validate:"required,gte=2,lte=32" label:"用户名"`
++	Username   string            `json:"username" validate:"required,gte=2,lte=64" label:"用户名"`
+ 	Password   string            `json:"password,omitempty" validate:"gte=4,lte=32" label:"密码"`
+ }
+ 
+diff --git a/http/router/api.go b/http/router/api.go
+index 52c7773..5f6d4a1 100644
+--- a/http/router/api.go
++++ b/http/router/api.go
+@@ -61,6 +61,8 @@ func ApiInit(g *gin.Engine) {
+ 		frg.POST("/sysinfo_ver", pe.SysInfoVer)
+ 	}
+ 
++	CccRoutes(g, frg)
++
+ 	if global.Config.App.WebClient == 1 {
+ 		WebClientRoutes(frg)
+ 	}
+diff --git a/http/router/ccc.go b/http/router/ccc.go
+new file mode 100644
+index 0000000..ad78dc4
+--- /dev/null
++++ b/http/router/ccc.go
+@@ -0,0 +1,39 @@
++package router
++
++import (
++	"net/http"
++
++	"github.com/gin-gonic/gin"
++	"github.com/lejianwen/rustdesk-api/v2/global"
++	"github.com/lejianwen/rustdesk-api/v2/http/controller/api"
++	"github.com/lejianwen/rustdesk-api/v2/http/middleware"
++)
++
++// CccRoutes registers the CCC additions under /api/ccc and the account page.
++func CccRoutes(g *gin.Engine, frg *gin.RouterGroup) {
++	ct := &api.Ccc{}
++	cg := frg.Group("/ccc")
++	{
++		cg.GET("/options", ct.Options)
++		cg.POST("/email/code", ct.EmailCode)
++		cg.POST("/register", ct.Register)
++		cg.POST("/password/reset", ct.ResetPassword)
++		cg.POST("/ticket/verify", ct.TicketVerify)
++	}
++	ag := frg.Group("/ccc", middleware.RustAuth())
++	{
++		ag.POST("/device/bind", ct.DeviceBind)
++		ag.POST("/device/unbind", ct.DeviceUnbind)
++		ag.GET("/devices", ct.Devices)
++		ag.POST("/ticket", ct.Ticket)
++	}
++	// The sign-up / reset-password page for browsers.
++	page := global.Config.Gin.ResourcesPath + "/ccc/account.html"
++	g.GET("/account", func(c *gin.Context) {
++		c.Header("Cache-Control", "no-cache")
++		c.File(page)
++	})
++	g.GET("/register", func(c *gin.Context) {
++		c.Redirect(http.StatusFound, "/account")
++	})
++}
+diff --git a/model/cccDevice.go b/model/cccDevice.go
+new file mode 100644
+index 0000000..6d287e0
+--- /dev/null
++++ b/model/cccDevice.go
+@@ -0,0 +1,20 @@
++package model
++
++// CccDevice records that a device is signed in to an account.
++//
++// The device keeps the secret, the server keeps only its hash. A device proves that it
++// belongs to an account by presenting the secret, so the binding cannot be forged by
++// someone who merely knows the device ID.
++type CccDevice struct {
++	IdModel
++	UserId     uint   `json:"user_id" gorm:"default:0;not null;index"`
++	DeviceId   string `json:"device_id" gorm:"default:'';not null;index"`
++	Uuid       string `json:"uuid" gorm:"default:'';not null;index"`
++	SecretHash string `json:"-" gorm:"default:'';not null;index"`
++	// What the device said about itself when it signed in. Shown until the device
++	// has reported its system information, which a phone only does while it shares
++	// its screen.
++	Name string `json:"name" gorm:"default:'';not null"`
++	Os   string `json:"os" gorm:"default:'';not null"`
++	TimeModel
++}
+diff --git a/resources/ccc/account.html b/resources/ccc/account.html
+new file mode 100644
+index 0000000..31cb64a
+--- /dev/null
++++ b/resources/ccc/account.html
+@@ -0,0 +1,153 @@
++<!DOCTYPE html>
++<html lang="zh-CN">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>CCC 远程 · 账号</title>
++<style>
++  :root { --brand: #2f6bff; --brand-dark: #1f55e0; --line: #dfe3ea; --text: #1d2433; --muted: #6b7385; --bad: #d63b3b; --good: #1a8f4c; }
++  * { box-sizing: border-box; }
++  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
++    font: 15px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text);
++    background: linear-gradient(160deg, #eef3ff 0%, #f7f8fb 55%, #eef7f3 100%); padding: 24px 16px; }
++  .card { width: 100%; max-width: 400px; background: #fff; border-radius: 14px; padding: 28px 28px 24px;
++    box-shadow: 0 10px 40px rgba(31, 53, 110, .10); }
++  h1 { margin: 0 0 4px; font-size: 22px; }
++  .sub { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
++  .tabs { display: flex; gap: 4px; background: #f1f3f8; border-radius: 9px; padding: 4px; margin-bottom: 20px; }
++  .tabs button { flex: 1; border: 0; background: transparent; padding: 8px 0; border-radius: 7px; font: inherit;
++    color: var(--muted); cursor: pointer; }
++  .tabs button[aria-selected="true"] { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
++  label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px; }
++  input { width: 100%; height: 42px; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; font: inherit; color: inherit; outline: none; }
++  input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(47,107,255,.15); }
++  .row { display: flex; gap: 8px; }
++  .row input { flex: 1; min-width: 0; }
++  button.primary, button.ghost { height: 42px; border-radius: 8px; font: inherit; cursor: pointer; white-space: nowrap; }
++  button.primary { width: 100%; margin-top: 22px; border: 0; background: var(--brand); color: #fff; font-weight: 600; }
++  button.primary:hover { background: var(--brand-dark); }
++  button.ghost { padding: 0 14px; border: 1px solid var(--brand); background: #fff; color: var(--brand); }
++  button:disabled { opacity: .55; cursor: not-allowed; }
++  .msg { min-height: 22px; margin-top: 12px; font-size: 13px; }
++  .msg.bad { color: var(--bad); } .msg.good { color: var(--good); }
++  .done { text-align: center; padding: 8px 0 4px; }
++  .done .tick { width: 56px; height: 56px; border-radius: 50%; background: #e6f6ec; color: var(--good); font-size: 30px;
++    line-height: 56px; margin: 0 auto 14px; }
++  .done p { margin: 6px 0; }
++  .foot { margin-top: 18px; text-align: center; font-size: 13px; color: var(--muted); }
++  a { color: var(--brand); text-decoration: none; } a:hover { text-decoration: underline; }
++  [hidden] { display: none !important; }
++</style>
++</head>
++<body>
++<main class="card">
++  <h1>CCC 远程</h1>
++  <p class="sub">一个账号，管理你所有的电脑和手机</p>
++
++  <div id="form-area">
++    <div class="tabs" role="tablist">
++      <button type="button" role="tab" id="tab-register" aria-selected="true">注册账号</button>
++      <button type="button" role="tab" id="tab-reset" aria-selected="false">找回密码</button>
++    </div>
++    <form id="form" novalidate>
++      <label for="email">邮箱</label>
++      <input id="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="64" required>
++
++      <label for="code">邮箱验证码</label>
++      <div class="row">
++        <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位数字" maxlength="6" required>
++        <button type="button" class="ghost" id="send">获取验证码</button>
++      </div>
++
++      <label for="password" id="password-label">设置密码</label>
++      <input id="password" type="password" autocomplete="new-password" placeholder="8 到 32 位" maxlength="32" required>
++
++      <label for="password2">再输入一次密码</label>
++      <input id="password2" type="password" autocomplete="new-password" maxlength="32" required>
++
++      <button type="submit" class="primary" id="submit">注册</button>
++      <div class="msg" id="msg" role="status"></div>
++    </form>
++  </div>
++
++  <div class="done" id="done" hidden>
++    <div class="tick">✓</div>
++    <p id="done-title"><strong>注册成功</strong></p>
++    <p id="done-text">现在可以回到 CCC 客户端，用这个邮箱和密码登录。</p>
++    <p><a href="/webclient/">打开网页版</a></p>
++  </div>
++
++  <div class="foot" id="foot">已有账号？回到 CCC 客户端直接登录，或 <a href="/webclient/">打开网页版</a></div>
++</main>
++
++<script>
++(function () {
++  var $ = function (id) { return document.getElementById(id); };
++  var scene = 'register';
++  var countdown = 0, timer = null;
++
++  function setMsg(text, kind) { var m = $('msg'); m.textContent = text || ''; m.className = 'msg ' + (kind || ''); }
++
++  function setScene(s) {
++    scene = s;
++    $('tab-register').setAttribute('aria-selected', s === 'register');
++    $('tab-reset').setAttribute('aria-selected', s === 'reset');
++    $('password-label').textContent = s === 'register' ? '设置密码' : '新密码';
++    $('submit').textContent = s === 'register' ? '注册' : '重置密码';
++    setMsg('');
++  }
++  $('tab-register').onclick = function () { setScene('register'); };
++  $('tab-reset').onclick = function () { setScene('reset'); };
++
++  function post(path, body) {
++    return fetch('/api/ccc/' + path, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN' },
++      body: JSON.stringify(body)
++    }).then(function (r) {
++      return r.json().catch(function () { return {}; }).then(function (j) {
++        if (!r.ok) { throw new Error(j.message || '请求失败，请稍后再试'); }
++        return j;
++      });
++    }, function () { throw new Error('网络连接失败，请稍后再试'); });
++  }
++
++  function tick() {
++    var b = $('send');
++    if (countdown > 0) { b.disabled = true; b.textContent = countdown + ' 秒后重发'; countdown--; }
++    else { b.disabled = false; b.textContent = '获取验证码'; clearInterval(timer); timer = null; }
++  }
++
++  function emailOk() { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test($('email').value.trim()); }
++
++  $('send').onclick = function () {
++    if (!emailOk()) { setMsg('请先填写正确的邮箱', 'bad'); $('email').focus(); return; }
++    var b = $('send'); b.disabled = true; setMsg('正在发送…');
++    post('email/code', { email: $('email').value.trim(), scene: scene }).then(function () {
++      setMsg('验证码已发送，请查收邮件（也看看垃圾邮件箱）', 'good');
++      countdown = 60; tick(); timer = setInterval(tick, 1000); $('code').focus();
++    }).catch(function (e) { b.disabled = false; setMsg(e.message, 'bad'); });
++  };
++
++  $('form').onsubmit = function (ev) {
++    ev.preventDefault();
++    var email = $('email').value.trim(), code = $('code').value.trim(), p1 = $('password').value, p2 = $('password2').value;
++    if (!emailOk()) { setMsg('请填写正确的邮箱', 'bad'); return; }
++    if (!/^\d{6}$/.test(code)) { setMsg('请填写 6 位验证码', 'bad'); return; }
++    if (p1.length < 8 || p1.length > 32) { setMsg('密码长度需要 8 到 32 位', 'bad'); return; }
++    if (p1 !== p2) { setMsg('两次输入的密码不一致', 'bad'); return; }
++    var s = $('submit'); s.disabled = true; setMsg('请稍候…');
++    post(scene === 'register' ? 'register' : 'password/reset', { email: email, code: code, password: p1 }).then(function () {
++      $('form-area').hidden = true; $('foot').hidden = true; $('done').hidden = false;
++      if (scene === 'reset') {
++        $('done-title').innerHTML = '<strong>密码已重置</strong>';
++        $('done-text').textContent = '所有设备都已退出登录，请用新密码重新登录。';
++      }
++    }).catch(function (e) { s.disabled = false; setMsg(e.message, 'bad'); });
++  };
++
++  if (location.hash === '#reset') { setScene('reset'); }
++})();
++</script>
++</body>
++</html>
+diff --git a/service/ccc.go b/service/ccc.go
+new file mode 100644
+index 0000000..dba15b8
+--- /dev/null
++++ b/service/ccc.go
+@@ -0,0 +1,336 @@
++package service
++
++import (
++	"errors"
++	"fmt"
++	"strings"
++
++	"github.com/lejianwen/rustdesk-api/v2/model"
++)
++
++// The CCC additions: registration by e-mail code, and password-less access between
++// the devices of one account. Kept apart from the upstream services on purpose.
++
++var (
++	ErrCccDisabled      = errors.New("FEATURE_DISABLED")
++	ErrCccEmailExists   = errors.New("EMAIL_EXISTS")
++	ErrCccEmailNotFound = errors.New("EMAIL_NOT_FOUND")
++	ErrCccPasswordWeak  = errors.New("PASSWORD_INVALID")
++	ErrCccMailFailed    = errors.New("MAIL_SEND_FAILED")
++	ErrCccDeviceInvalid = errors.New("DEVICE_INVALID")
++	ErrCccDeviceLimit   = errors.New("DEVICE_LIMIT_REACHED")
++)
++
++// cccMaxDevicesPerUser bounds how many devices one account can have signed in.
++const cccMaxDevicesPerUser = 100
++
++type CccService struct {
++	Codes   *CccCodeStore
++	Tickets *CccTicketStore
++}
++
++var Ccc *CccService
++
++// CccInit creates the table and the in-memory stores. Called once at start-up.
++func CccInit() {
++	Ccc = &CccService{Codes: NewCccCodeStore(), Tickets: NewCccTicketStore()}
++	if DB != nil {
++		if err := DB.AutoMigrate(&model.CccDevice{}); err != nil && Logger != nil {
++			Logger.Error("ccc migrate err: ", err)
++		}
++	}
++}
++
++func cccCheckPassword(p string) error {
++	if len(p) < 8 || len(p) > 32 {
++		return ErrCccPasswordWeak
++	}
++	return nil
++}
++
++func (cs *CccService) userByEmail(email string) *model.User {
++	u := AllService.UserService.InfoByUsername(email)
++	if u.Id == 0 {
++		u = AllService.UserService.InfoByEmail(email)
++	}
++	return u
++}
++
++// SendCode mails a verification code for registration or password reset.
++func (cs *CccService) SendCode(scene, rawEmail, ip string) error {
++	if !Config.Ccc.EmailRegister {
++		return ErrCccDisabled
++	}
++	if !Config.Smtp.Ready() {
++		return ErrCccMailNotConfigured
++	}
++	email, err := CccNormalizeEmail(rawEmail)
++	if err != nil {
++		return err
++	}
++	exists := cs.userByEmail(email).Id != 0
++	switch scene {
++	case CccSceneRegister:
++		if exists {
++			return ErrCccEmailExists
++		}
++	case CccSceneReset:
++		if !exists {
++			return ErrCccEmailNotFound
++		}
++	default:
++		return ErrCccSceneInvalid
++	}
++	code, err := cs.Codes.Issue(scene, email, ip)
++	if err != nil {
++		return err
++	}
++	title := Config.Admin.Title
++	if strings.TrimSpace(title) == "" {
++		title = "CCC"
++	}
++	what := "注册账号"
++	if scene == CccSceneReset {
++		what = "重置密码"
++	}
++	subject := fmt.Sprintf("【%s】验证码 %s", title, code)
++	body := fmt.Sprintf("您好，\r\n\r\n您正在%s，验证码是：\r\n\r\n    %s\r\n\r\n验证码 10 分钟内有效，请勿告诉他人。\r\n如果这不是您本人的操作，请忽略这封邮件。\r\n\r\n%s\r\n", what, code, title)
++	if err = cccSendMail(Config.Smtp, email, subject, body); err != nil {
++		cs.Codes.Revoke(scene, email)
++		if Logger != nil {
++			Logger.Warn("ccc mail send failed: ", err)
++		}
++		if errors.Is(err, ErrCccMailNotConfigured) {
++			return err
++		}
++		return ErrCccMailFailed
++	}
++	return nil
++}
++
++// Register creates an account whose user name is the verified e-mail address.
++func (cs *CccService) Register(rawEmail, code, password string) (*model.User, error) {
++	if !Config.Ccc.EmailRegister {
++		return nil, ErrCccDisabled
++	}
++	email, err := CccNormalizeEmail(rawEmail)
++	if err != nil {
++		return nil, err
++	}
++	if err = cccCheckPassword(password); err != nil {
++		return nil, err
++	}
++	if cs.userByEmail(email).Id != 0 {
++		return nil, ErrCccEmailExists
++	}
++	if err = cs.Codes.Verify(CccSceneRegister, email, code); err != nil {
++		return nil, err
++	}
++	u := AllService.UserService.Register(email, email, password, model.COMMON_STATUS_ENABLE)
++	if u == nil || u.Id == 0 {
++		return nil, ErrCccEmailExists
++	}
++	return u, nil
++}
++
++// ResetPassword sets a new password after the e-mail code was verified. Every
++// login and every device binding of the account is revoked, so a stolen password
++// stops working everywhere at once.
++func (cs *CccService) ResetPassword(rawEmail, code, password string) error {
++	if !Config.Ccc.EmailRegister {
++		return ErrCccDisabled
++	}
++	email, err := CccNormalizeEmail(rawEmail)
++	if err != nil {
++		return err
++	}
++	if err = cccCheckPassword(password); err != nil {
++		return err
++	}
++	u := cs.userByEmail(email)
++	if u.Id == 0 {
++		return ErrCccEmailNotFound
++	}
++	if err = cs.Codes.Verify(CccSceneReset, email, code); err != nil {
++		return err
++	}
++	if err = AllService.UserService.UpdatePassword(u, password); err != nil {
++		return err
++	}
++	return DB.Where("user_id = ?", u.Id).Delete(&model.CccDevice{}).Error
++}
++
++func cccValidDeviceId(id string) bool {
++	return len(id) >= 6 && len(id) <= 64 && !strings.ContainsAny(id, " \t\r\n")
++}
++
++// BindDevice records that the device is signed in to the account and returns the
++// secret the device must keep. Earlier bindings of the same device are replaced.
++func (cs *CccService) BindDevice(userId uint, deviceId, uuid string) (string, error) {
++	if !cccValidDeviceId(deviceId) || len(uuid) > 255 {
++		return "", ErrCccDeviceInvalid
++	}
++	secret, err := CccRandomToken()
++	if err != nil {
++		return "", err
++	}
++	tx := DB.Where("device_id = ? and user_id = ?", deviceId, userId)
++	if uuid != "" {
++		tx = DB.Where("device_id = ? and (user_id = ? or uuid = ?)", deviceId, userId, uuid)
++	}
++	if err = tx.Delete(&model.CccDevice{}).Error; err != nil {
++		return "", err
++	}
++	var n int64
++	DB.Model(&model.CccDevice{}).Where("user_id = ?", userId).Count(&n)
++	if n >= cccMaxDevicesPerUser {
++		return "", ErrCccDeviceLimit
++	}
++	d := &model.CccDevice{UserId: userId, DeviceId: deviceId, Uuid: uuid, SecretHash: CccHash(secret)}
++	if err = DB.Create(d).Error; err != nil {
++		return "", err
++	}
++	return secret, nil
++}
++
++// cccClip makes a client supplied label safe to store and show.
++func cccClip(s string, max int) string {
++	s = strings.TrimSpace(strings.Map(func(r rune) rune {
++		if r < 0x20 || r == 0x7f {
++			return -1
++		}
++		return r
++	}, s))
++	if r := []rune(s); len(r) > max {
++		s = string(r[:max])
++	}
++	return s
++}
++
++// SetDeviceInfo stores what a bound device says about itself.
++func (cs *CccService) SetDeviceInfo(userId uint, deviceId, name, os string) {
++	name, os = cccClip(name, 64), cccClip(os, 64)
++	if name == "" && os == "" {
++		return
++	}
++	DB.Model(&model.CccDevice{}).Where("device_id = ? and user_id = ?", deviceId, userId).
++		Updates(map[string]interface{}{"name": name, "os": os})
++}
++
++// CccLogText makes a value sent by a client safe to put in a log line.
++func CccLogText(s string) string {
++	return cccClip(s, 32)
++}
++
++// CccLoginName forgives what a phone keyboard does to an e-mail address typed as
++// the account name: a capital first letter and a trailing space.
++func CccLoginName(name string) string {
++	n := strings.TrimSpace(name)
++	if strings.Contains(n, "@") {
++		n = strings.ToLower(n)
++	}
++	return n
++}
++
++// UnbindDevice removes the binding when the device signs out.
++func (cs *CccService) UnbindDevice(userId uint, deviceId, secret string) error {
++	return DB.Where("device_id = ? and user_id = ? and secret_hash = ?", deviceId, userId, CccHash(secret)).
++		Delete(&model.CccDevice{}).Error
++}
++
++// IsDeviceBound tells whether the device still holds a valid binding.
++func (cs *CccService) IsDeviceBound(userId uint, deviceId, secret string) bool {
++	var n int64
++	DB.Model(&model.CccDevice{}).
++		Where("device_id = ? and user_id = ? and secret_hash = ?", deviceId, userId, CccHash(secret)).
++		Count(&n)
++	return n > 0
++}
++
++// IssueTicket gives the controlling side a ticket for one of the account's devices.
++func (cs *CccService) IssueTicket(userId uint, targetId string) (string, error) {
++	if !Config.Ccc.AccountAccess {
++		return "", ErrCccDisabled
++	}
++	if !cccValidDeviceId(targetId) {
++		return "", ErrCccDeviceInvalid
++	}
++	var n int64
++	DB.Model(&model.CccDevice{}).Where("device_id = ? and user_id = ?", targetId, userId).Count(&n)
++	if n == 0 {
++		return "", ErrCccNotSameUser
++	}
++	return cs.Tickets.Issue(userId, targetId)
++}
++
++// VerifyTicket is called by the controlled device. It succeeds only when the ticket
++// was issued for this device to the very account this device proves it is bound to.
++func (cs *CccService) VerifyTicket(ticket, deviceId, secret string) (*model.User, error) {
++	if !Config.Ccc.AccountAccess {
++		return nil, ErrCccDisabled
++	}
++	if ticket == "" || secret == "" || !cccValidDeviceId(deviceId) {
++		return nil, ErrCccTicketInvalid
++	}
++	userId, err := cs.Tickets.Redeem(ticket, deviceId)
++	if err != nil {
++		return nil, err
++	}
++	if !cs.IsDeviceBound(userId, deviceId, secret) {
++		return nil, ErrCccNotSameUser
++	}
++	u := AllService.UserService.InfoById(userId)
++	if u.Id == 0 || !AllService.UserService.CheckUserEnable(u) {
++		return nil, ErrCccNotSameUser
++	}
++	return u, nil
++}
++
++// CccDeviceInfo is one entry of "my devices".
++type CccDeviceInfo struct {
++	Id             string `json:"id"`
++	Hostname       string `json:"hostname"`
++	Username       string `json:"username"`
++	Os             string `json:"os"`
++	Alias          string `json:"alias"`
++	Version        string `json:"version"`
++	LastOnlineTime int64  `json:"last_online_time"`
++}
++
++// Devices lists the devices signed in to the account, with what is known about them.
++func (cs *CccService) Devices(userId uint) []*CccDeviceInfo {
++	var binds []*model.CccDevice
++	DB.Where("user_id = ?", userId).Order("id asc").Find(&binds)
++	res := make([]*CccDeviceInfo, 0, len(binds))
++	seen := map[string]bool{}
++	for _, b := range binds {
++		if seen[b.DeviceId] {
++			continue
++		}
++		seen[b.DeviceId] = true
++		info := &CccDeviceInfo{Id: b.DeviceId}
++		p := AllService.PeerService.FindById(b.DeviceId)
++		if p.RowId != 0 {
++			info.Hostname = p.Hostname
++			info.Username = p.Username
++			info.Os = p.Os
++			info.Alias = p.Alias
++			info.Version = p.Version
++			info.LastOnlineTime = p.LastOnlineTime
++		}
++		// A device that has not reported itself yet: use what it said when it signed in.
++		if info.Hostname == "" {
++			info.Hostname = b.Name
++		}
++		if info.Os == "" {
++			info.Os = b.Os
++		}
++		if info.Os == "" {
++			l := &model.LoginLog{}
++			DB.Where("device_id = ? and user_id = ? and platform <> ''", b.DeviceId, userId).Order("id desc").First(l)
++			info.Os = l.Platform
++		}
++		res = append(res, info)
++	}
++	return res
++}
+diff --git a/service/ccc_code.go b/service/ccc_code.go
+new file mode 100644
+index 0000000..c065a26
+--- /dev/null
++++ b/service/ccc_code.go
+@@ -0,0 +1,191 @@
++package service
++
++import (
++	"crypto/rand"
++	"crypto/subtle"
++	"errors"
++	"fmt"
++	"math/big"
++	"net/mail"
++	"strings"
++	"sync"
++	"time"
++)
++
++// E-mail verification codes. Everything is kept in memory: a code lives ten minutes,
++// so nothing is lost that matters when the service restarts.
++
++const (
++	CccSceneRegister = "register"
++	CccSceneReset    = "reset"
++
++	cccCodeTTL          = 10 * time.Minute
++	cccCodeMaxAttempts  = 5
++	cccCodeResendGap    = 60 * time.Second
++	cccCodePerEmailDay  = 10
++	cccCodePerIpHour    = 20
++	cccCodeGlobalPerDay = 400
++)
++
++var (
++	ErrCccEmailInvalid    = errors.New("EMAIL_INVALID")
++	ErrCccCodeTooFrequent = errors.New("CODE_TOO_FREQUENT")
++	ErrCccCodeLimit       = errors.New("CODE_LIMIT_REACHED")
++	ErrCccCodeWrong       = errors.New("CODE_WRONG")
++	ErrCccCodeExpired     = errors.New("CODE_EXPIRED")
++	ErrCccSceneInvalid    = errors.New("SCENE_INVALID")
++)
++
++type cccCodeEntry struct {
++	code     string
++	expires  time.Time
++	attempts int
++}
++
++type CccCodeStore struct {
++	mu     sync.Mutex
++	now    func() time.Time
++	codes  map[string]*cccCodeEntry
++	byMail map[string][]time.Time
++	byIp   map[string][]time.Time
++	global []time.Time
++}
++
++func NewCccCodeStore() *CccCodeStore {
++	return &CccCodeStore{
++		now:    time.Now,
++		codes:  map[string]*cccCodeEntry{},
++		byMail: map[string][]time.Time{},
++		byIp:   map[string][]time.Time{},
++	}
++}
++
++// CccNormalizeEmail lower-cases and validates an address. Display names and
++// anything else that is not a bare address are rejected.
++func CccNormalizeEmail(email string) (string, error) {
++	e := strings.ToLower(strings.TrimSpace(email))
++	if len(e) < 6 || len(e) > 64 || strings.ContainsAny(e, " \t\r\n<>(),;:\"\\") {
++		return "", ErrCccEmailInvalid
++	}
++	a, err := mail.ParseAddress(e)
++	if err != nil || a.Address != e {
++		return "", ErrCccEmailInvalid
++	}
++	at := strings.LastIndex(e, "@")
++	domain := e[at+1:]
++	if at < 1 || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
++		return "", ErrCccEmailInvalid
++	}
++	return e, nil
++}
++
++func cccValidScene(scene string) bool {
++	return scene == CccSceneRegister || scene == CccSceneReset
++}
++
++func cccRecent(list []time.Time, since time.Time) []time.Time {
++	out := list[:0]
++	for _, t := range list {
++		if t.After(since) {
++			out = append(out, t)
++		}
++	}
++	return out
++}
++
++func cccRandomCode() (string, error) {
++	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
++	if err != nil {
++		return "", err
++	}
++	return fmt.Sprintf("%06d", n.Int64()), nil
++}
++
++// Issue creates a new code for (scene, email) after checking the sending limits.
++// The caller mails the code and calls Revoke when mailing fails.
++func (s *CccCodeStore) Issue(scene, email, ip string) (string, error) {
++	if !cccValidScene(scene) {
++		return "", ErrCccSceneInvalid
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	now := s.now()
++	s.sweep(now)
++
++	mails := cccRecent(s.byMail[email], now.Add(-24*time.Hour))
++	ips := cccRecent(s.byIp[ip], now.Add(-time.Hour))
++	s.global = cccRecent(s.global, now.Add(-24*time.Hour))
++	if len(mails) > 0 && now.Sub(mails[len(mails)-1]) < cccCodeResendGap {
++		return "", ErrCccCodeTooFrequent
++	}
++	if len(mails) >= cccCodePerEmailDay || len(ips) >= cccCodePerIpHour || len(s.global) >= cccCodeGlobalPerDay {
++		return "", ErrCccCodeLimit
++	}
++	code, err := cccRandomCode()
++	if err != nil {
++		return "", err
++	}
++	s.byMail[email] = append(mails, now)
++	s.byIp[ip] = append(ips, now)
++	s.global = append(s.global, now)
++	s.codes[scene+":"+email] = &cccCodeEntry{code: code, expires: now.Add(cccCodeTTL)}
++	return code, nil
++}
++
++// Revoke removes a code that could not be delivered, and gives back the resend gap
++// so the user can try again at once.
++func (s *CccCodeStore) Revoke(scene, email string) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	delete(s.codes, scene+":"+email)
++	if l := s.byMail[email]; len(l) > 0 {
++		s.byMail[email] = l[:len(l)-1]
++	}
++}
++
++// Verify checks a code. A correct code is consumed; a code is dropped after too
++// many wrong attempts.
++func (s *CccCodeStore) Verify(scene, email, code string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	key := scene + ":" + email
++	e, ok := s.codes[key]
++	if !ok {
++		return ErrCccCodeExpired
++	}
++	if s.now().After(e.expires) {
++		delete(s.codes, key)
++		return ErrCccCodeExpired
++	}
++	if subtle.ConstantTimeCompare([]byte(e.code), []byte(strings.TrimSpace(code))) != 1 {
++		e.attempts++
++		if e.attempts >= cccCodeMaxAttempts {
++			delete(s.codes, key)
++		}
++		return ErrCccCodeWrong
++	}
++	delete(s.codes, key)
++	return nil
++}
++
++func (s *CccCodeStore) sweep(now time.Time) {
++	for k, e := range s.codes {
++		if now.After(e.expires) {
++			delete(s.codes, k)
++		}
++	}
++	for k, l := range s.byMail {
++		if l = cccRecent(l, now.Add(-24*time.Hour)); len(l) == 0 {
++			delete(s.byMail, k)
++		} else {
++			s.byMail[k] = l
++		}
++	}
++	for k, l := range s.byIp {
++		if l = cccRecent(l, now.Add(-time.Hour)); len(l) == 0 {
++			delete(s.byIp, k)
++		} else {
++			s.byIp[k] = l
++		}
++	}
++}
+diff --git a/service/ccc_db_test.go b/service/ccc_db_test.go
+new file mode 100644
+index 0000000..8108d23
+--- /dev/null
++++ b/service/ccc_db_test.go
+@@ -0,0 +1,428 @@
++package service
++
++import (
++	"bufio"
++	"crypto/tls"
++	"crypto/x509"
++	"encoding/base64"
++	"errors"
++	"fmt"
++	"net"
++	"net/http/httptest"
++	"regexp"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/lejianwen/rustdesk-api/v2/config"
++	"github.com/lejianwen/rustdesk-api/v2/lib/jwt"
++	"github.com/lejianwen/rustdesk-api/v2/model"
++	"gorm.io/driver/sqlite"
++	"gorm.io/gorm"
++	"gorm.io/gorm/logger"
++)
++
++// cccTestSetup gives the services an empty in-memory database and a mail sender
++// that only remembers what it was asked to send.
++func cccTestSetup(t *testing.T) *[]string {
++	t.Helper()
++	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{
++		Logger: logger.Default.LogMode(logger.Silent),
++	})
++	if err != nil {
++		t.Skipf("sqlite is not available in this build: %v", err)
++	}
++	if err = db.AutoMigrate(&model.User{}, &model.UserToken{}, &model.Peer{}, &model.LoginLog{}); err != nil {
++		t.Skipf("sqlite is not available in this build: %v", err)
++	}
++	cfg := &config.Config{}
++	cfg.Ccc.EmailRegister = true
++	cfg.Ccc.AccountAccess = true
++	cfg.Smtp = config.Smtp{Host: "smtp.example.com", Username: "noreply@example.com", Password: "x"}
++	New(cfg, db, nil, jwt.NewJwt("", time.Hour), nil)
++	CccInit()
++
++	sent := &[]string{}
++	old := cccSendMail
++	cccSendMail = func(_ config.Smtp, to, subject, body string) error {
++		*sent = append(*sent, to+"|"+subject+"|"+body)
++		return nil
++	}
++	t.Cleanup(func() { cccSendMail = old })
++	return sent
++}
++
++var cccCodeRe = regexp.MustCompile(`\b(\d{6})\b`)
++
++func cccLastCode(t *testing.T, sent *[]string) string {
++	t.Helper()
++	if len(*sent) == 0 {
++		t.Fatal("no mail was sent")
++	}
++	m := cccCodeRe.FindStringSubmatch((*sent)[len(*sent)-1])
++	if m == nil {
++		t.Fatal("no code in mail")
++	}
++	return m[1]
++}
++
++func cccRegister(t *testing.T, sent *[]string, email, password string) *model.User {
++	t.Helper()
++	if err := Ccc.SendCode(CccSceneRegister, email, "10.0.0.1"); err != nil {
++		t.Fatalf("SendCode(%s): %v", email, err)
++	}
++	u, err := Ccc.Register(email, cccLastCode(t, sent), password)
++	if err != nil {
++		t.Fatalf("Register(%s): %v", email, err)
++	}
++	return u
++}
++
++func TestCccRegisterAndReset(t *testing.T) {
++	sent := cccTestSetup(t)
++
++	if err := Ccc.SendCode(CccSceneRegister, "not-an-address", "10.0.0.1"); !errors.Is(err, ErrCccEmailInvalid) {
++		t.Errorf("bad address: %v", err)
++	}
++	if err := Ccc.SendCode(CccSceneReset, "nobody@example.com", "10.0.0.1"); !errors.Is(err, ErrCccEmailNotFound) {
++		t.Errorf("reset for unknown address: %v", err)
++	}
++	if err := Ccc.SendCode(CccSceneRegister, "Alice@Example.com", "10.0.0.1"); err != nil {
++		t.Fatal(err)
++	}
++	if !strings.HasPrefix((*sent)[0], "alice@example.com|") {
++		t.Errorf("mail went to %q", (*sent)[0])
++	}
++	code := cccLastCode(t, sent)
++	wrong := "000000"
++	if code == wrong {
++		wrong = "111111"
++	}
++	if _, err := Ccc.Register("alice@example.com", wrong, "password-1"); !errors.Is(err, ErrCccCodeWrong) {
++		t.Errorf("wrong code: %v", err)
++	}
++	if _, err := Ccc.Register("alice@example.com", code, "short"); !errors.Is(err, ErrCccPasswordWeak) {
++		t.Errorf("short password: %v", err)
++	}
++	u, err := Ccc.Register("alice@example.com", code, "password-1")
++	if err != nil || u.Username != "alice@example.com" || u.Email != "alice@example.com" {
++		t.Fatalf("Register = %+v, %v", u, err)
++	}
++	if u.IsAdmin != nil && *u.IsAdmin {
++		t.Error("a registered user must not be an admin")
++	}
++	if got := AllService.UserService.InfoByUsernamePassword("alice@example.com", "password-1"); got.Id != u.Id {
++		t.Error("cannot log in with the new account")
++	}
++	if err = Ccc.SendCode(CccSceneRegister, "alice@example.com", "10.0.0.2"); !errors.Is(err, ErrCccEmailExists) {
++		t.Errorf("second registration: %v", err)
++	}
++
++	// Reset: old password stops working, tokens and device bindings are revoked.
++	AllService.UserService.Login(u, &model.LoginLog{UserId: u.Id})
++	secret, err := Ccc.BindDevice(u.Id, "111222333", "uuid-a")
++	if err != nil {
++		t.Fatal(err)
++	}
++	// The resend gap applies across scenes; step over it.
++	Ccc.Codes.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
++	if err = Ccc.SendCode(CccSceneReset, "alice@example.com", "10.0.0.3"); err != nil {
++		t.Fatal(err)
++	}
++	if err = Ccc.ResetPassword("alice@example.com", cccLastCode(t, sent), "password-2"); err != nil {
++		t.Fatal(err)
++	}
++	if AllService.UserService.InfoByUsernamePassword("alice@example.com", "password-1").Id != 0 {
++		t.Error("old password still works")
++	}
++	if AllService.UserService.InfoByUsernamePassword("alice@example.com", "password-2").Id != u.Id {
++		t.Error("new password does not work")
++	}
++	var tokens int64
++	DB.Model(&model.UserToken{}).Where("user_id = ?", u.Id).Count(&tokens)
++	if tokens != 0 || Ccc.IsDeviceBound(u.Id, "111222333", secret) {
++		t.Errorf("reset left %d tokens, bound=%v", tokens, Ccc.IsDeviceBound(u.Id, "111222333", secret))
++	}
++}
++
++func TestCccMailFailureKeepsNoCode(t *testing.T) {
++	sent := cccTestSetup(t)
++	cccSendMail = func(config.Smtp, string, string, string) error { return errors.New("boom") }
++	if err := Ccc.SendCode(CccSceneRegister, "bob@example.com", "10.0.0.1"); !errors.Is(err, ErrCccMailFailed) {
++		t.Fatalf("SendCode: %v", err)
++	}
++	cccSendMail = func(_ config.Smtp, to, subject, body string) error {
++		*sent = append(*sent, to+"|"+subject+"|"+body)
++		return nil
++	}
++	// No waiting period after a failed delivery.
++	if err := Ccc.SendCode(CccSceneRegister, "bob@example.com", "10.0.0.1"); err != nil {
++		t.Errorf("retry: %v", err)
++	}
++	Config.Smtp = config.Smtp{}
++	if err := Ccc.SendCode(CccSceneRegister, "carol@example.com", "10.0.0.1"); !errors.Is(err, ErrCccMailNotConfigured) {
++		t.Errorf("unconfigured: %v", err)
++	}
++	Config.Ccc.EmailRegister = false
++	if err := Ccc.SendCode(CccSceneRegister, "carol@example.com", "10.0.0.1"); !errors.Is(err, ErrCccDisabled) {
++		t.Errorf("disabled: %v", err)
++	}
++}
++
++func TestCccSameAccountAccess(t *testing.T) {
++	sent := cccTestSetup(t)
++	alice := cccRegister(t, sent, "alice@example.com", "password-1")
++	mallory := cccRegister(t, sent, "mallory@example.com", "password-2")
++
++	const office = "100200300"
++	officeSecret, err := Ccc.BindDevice(alice.Id, office, "uuid-office")
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	// Alice reaches her own device.
++	tk, err := Ccc.IssueTicket(alice.Id, office)
++	if err != nil {
++		t.Fatal(err)
++	}
++	u, err := Ccc.VerifyTicket(tk, office, officeSecret)
++	if err != nil || u.Id != alice.Id {
++		t.Fatalf("VerifyTicket = %+v, %v", u, err)
++	}
++	if _, err = Ccc.VerifyTicket(tk, office, officeSecret); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("ticket reuse: %v", err)
++	}
++
++	// Mallory has no binding for the device: no ticket.
++	if _, err = Ccc.IssueTicket(mallory.Id, office); !errors.Is(err, ErrCccNotSameUser) {
++		t.Errorf("stranger got a ticket: %v", err)
++	}
++	// Mallory claims the device ID for her own account. She gets a ticket, but the
++	// real device is bound to Alice, so it refuses.
++	if _, err = Ccc.BindDevice(mallory.Id, office, "uuid-made-up"); err != nil {
++		t.Fatal(err)
++	}
++	tk, err = Ccc.IssueTicket(mallory.Id, office)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err = Ccc.VerifyTicket(tk, office, officeSecret); !errors.Is(err, ErrCccNotSameUser) {
++		t.Errorf("forged binding was accepted: %v", err)
++	}
++	// Her claim did not disturb Alice's binding.
++	tk, _ = Ccc.IssueTicket(alice.Id, office)
++	if _, err = Ccc.VerifyTicket(tk, office, officeSecret); err != nil {
++		t.Errorf("alice after forged claim: %v", err)
++	}
++
++	// A ticket for one device is useless on another device of the same account.
++	const laptop = "400500600"
++	laptopSecret, _ := Ccc.BindDevice(alice.Id, laptop, "uuid-laptop")
++	tk, _ = Ccc.IssueTicket(alice.Id, office)
++	if _, err = Ccc.VerifyTicket(tk, laptop, laptopSecret); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("ticket used on another device: %v", err)
++	}
++
++	// Re-binding replaces the secret; the old one is dead.
++	newSecret, _ := Ccc.BindDevice(alice.Id, office, "uuid-office")
++	tk, _ = Ccc.IssueTicket(alice.Id, office)
++	if _, err = Ccc.VerifyTicket(tk, office, officeSecret); !errors.Is(err, ErrCccNotSameUser) {
++		t.Errorf("old secret still accepted: %v", err)
++	}
++	tk, _ = Ccc.IssueTicket(alice.Id, office)
++	if _, err = Ccc.VerifyTicket(tk, office, newSecret); err != nil {
++		t.Errorf("new secret: %v", err)
++	}
++
++	// The device signs in to another account: Alice loses access to it.
++	malSecret, _ := Ccc.BindDevice(mallory.Id, office, "uuid-office")
++	if _, err = Ccc.IssueTicket(alice.Id, office); !errors.Is(err, ErrCccNotSameUser) {
++		t.Errorf("alice still gets tickets after the device changed account: %v", err)
++	}
++	tk, _ = Ccc.IssueTicket(mallory.Id, office)
++	if _, err = Ccc.VerifyTicket(tk, office, malSecret); err != nil {
++		t.Errorf("new owner: %v", err)
++	}
++
++	// Sign out, disabled accounts, feature switch.
++	if err = Ccc.UnbindDevice(alice.Id, laptop, laptopSecret); err != nil {
++		t.Fatal(err)
++	}
++	if _, err = Ccc.IssueTicket(alice.Id, laptop); !errors.Is(err, ErrCccNotSameUser) {
++		t.Errorf("after sign out: %v", err)
++	}
++	tk, _ = Ccc.IssueTicket(mallory.Id, office)
++	DB.Model(&model.User{}).Where("id = ?", mallory.Id).Update("status", model.COMMON_STATUS_DISABLED)
++	if _, err = Ccc.VerifyTicket(tk, office, malSecret); !errors.Is(err, ErrCccNotSameUser) {
++		t.Errorf("disabled account: %v", err)
++	}
++	Config.Ccc.AccountAccess = false
++	if _, err = Ccc.IssueTicket(alice.Id, office); !errors.Is(err, ErrCccDisabled) {
++		t.Errorf("switched off: %v", err)
++	}
++
++	if list := Ccc.Devices(mallory.Id); len(list) != 1 || list[0].Id != office {
++		t.Errorf("Devices = %+v", list)
++	}
++
++	// Until a device reports itself, the list shows what it said when signing in.
++	Config.Ccc.AccountAccess = true
++	phone := "555666777"
++	if _, err = Ccc.BindDevice(alice.Id, phone, "uuid-phone"); err != nil {
++		t.Fatal(err)
++	}
++	find := func(id string) *CccDeviceInfo {
++		for _, d := range Ccc.Devices(alice.Id) {
++			if d.Id == id {
++				return d
++			}
++		}
++		return &CccDeviceInfo{}
++	}
++	if d := find(phone); d.Id != phone || d.Hostname != "" || d.Os != "" {
++		t.Errorf("bare device = %+v", d)
++	}
++	DB.Create(&model.LoginLog{UserId: alice.Id, DeviceId: phone, Platform: "android"})
++	if d := find(phone); d.Os != "android" {
++		t.Errorf("platform from the login log = %+v", d)
++	}
++	Ccc.SetDeviceInfo(alice.Id, phone, "  Pixel\n 8 ", "android / Android 15")
++	if d := find(phone); d.Hostname != "Pixel 8" || d.Os != "android / Android 15" {
++		t.Errorf("device info = %+v", d)
++	}
++	Ccc.SetDeviceInfo(mallory.Id, phone, "hijacked", "x")
++	if d := find(phone); d.Hostname != "Pixel 8" {
++		t.Errorf("another account renamed the device: %+v", d)
++	}
++	DB.Create(&model.Peer{Id: phone, UserId: alice.Id, Hostname: "pixel-8", Os: "android / Android 15 real"})
++	if d := find(phone); d.Hostname != "pixel-8" || d.Os != "android / Android 15 real" {
++		t.Errorf("reported info must win: %+v", d)
++	}
++	if CccLoginName(" Alice@Example.com ") != "alice@example.com" || CccLoginName(" Admin ") != "Admin" {
++		t.Error("CccLoginName")
++	}
++
++	// One account cannot fill the table.
++	for i := 0; ; i++ {
++		_, err = Ccc.BindDevice(alice.Id, fmt.Sprintf("7%08d", i), "")
++		if err != nil {
++			break
++		}
++		if i > cccMaxDevicesPerUser {
++			t.Fatal("no limit on devices per account")
++		}
++	}
++	if !errors.Is(err, ErrCccDeviceLimit) {
++		t.Errorf("device limit: %v", err)
++	}
++	// Signing in again on a device that is already bound still works at the limit.
++	if _, err = Ccc.BindDevice(alice.Id, "700000000", ""); err != nil {
++		t.Errorf("rebind at the limit: %v", err)
++	}
++}
++
++// cccFakeSmtp speaks just enough SMTP to receive one message.
++func cccFakeSmtp(t *testing.T, ln net.Listener, cert tls.Certificate, implicitTLS bool, got chan<- string) {
++	conn, err := ln.Accept()
++	if err != nil {
++		return
++	}
++	defer conn.Close()
++	tlsConf := &tls.Config{Certificates: []tls.Certificate{cert}}
++	if implicitTLS {
++		conn = tls.Server(conn, tlsConf)
++	}
++	r := bufio.NewReader(conn)
++	say := func(s string) { _, _ = conn.Write([]byte(s + "\r\n")) }
++	secure := implicitTLS
++	var log strings.Builder
++	say("220 fake ESMTP")
++	for {
++		line, err := r.ReadString('\n')
++		if err != nil {
++			break
++		}
++		cmd := strings.ToUpper(strings.TrimSpace(line))
++		log.WriteString(strings.TrimSpace(line) + "\n")
++		switch {
++		case strings.HasPrefix(cmd, "EHLO"):
++			if secure {
++				say("250-fake\r\n250 AUTH LOGIN")
++			} else {
++				say("250-fake\r\n250 STARTTLS")
++			}
++		case cmd == "STARTTLS":
++			say("220 go ahead")
++			conn = tls.Server(conn, tlsConf)
++			r = bufio.NewReader(conn)
++			secure = true
++		case cmd == "AUTH LOGIN":
++			say("334 " + base64.StdEncoding.EncodeToString([]byte("Username:")))
++			user, _ := r.ReadString('\n')
++			say("334 " + base64.StdEncoding.EncodeToString([]byte("Password:")))
++			pass, _ := r.ReadString('\n')
++			u, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(user))
++			p, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(pass))
++			log.WriteString("AUTH " + string(u) + " " + string(p) + "\n")
++			say("235 ok")
++		case strings.HasPrefix(cmd, "MAIL FROM"), strings.HasPrefix(cmd, "RCPT TO"):
++			say("250 ok")
++		case cmd == "DATA":
++			say("354 send")
++			for {
++				l, err := r.ReadString('\n')
++				if err != nil || l == ".\r\n" {
++					break
++				}
++				log.WriteString(l)
++			}
++			say("250 queued")
++		case cmd == "QUIT":
++			say("221 bye")
++			got <- log.String()
++			return
++		default:
++			say("502 unknown")
++		}
++	}
++	got <- log.String()
++}
++
++func TestCccSmtpSend(t *testing.T) {
++	// Borrow the test certificate of net/http/httptest (valid for 127.0.0.1).
++	ts := httptest.NewUnstartedServer(nil)
++	ts.StartTLS()
++	cert := ts.TLS.Certificates[0]
++	pool := x509.NewCertPool()
++	pool.AddCert(ts.Certificate())
++	ts.Close()
++	cccTLSRoots = pool
++	defer func() { cccTLSRoots = nil }()
++
++	for _, mode := range []string{"ssl", "starttls"} {
++		ln, err := net.Listen("tcp", "127.0.0.1:0")
++		if err != nil {
++			t.Fatal(err)
++		}
++		got := make(chan string, 1)
++		go cccFakeSmtp(t, ln, cert, mode == "ssl", got)
++		_, portStr, _ := net.SplitHostPort(ln.Addr().String())
++		port, _ := strconv.Atoi(portStr)
++		cfg := config.Smtp{Host: "127.0.0.1", Port: port, Tls: mode, Username: "noreply@example.com", Password: "s3cret", FromName: "CCC"}
++		err = cccSmtpSend(cfg, "user@example.com", "验证码 123456", "code 123456")
++		_ = ln.Close()
++		if err != nil {
++			t.Fatalf("%s: send: %v", mode, err)
++		}
++		log := <-got
++		for _, want := range []string{
++			"AUTH noreply@example.com s3cret", "MAIL FROM:<noreply@example.com>", "RCPT TO:<user@example.com>",
++			"To: <user@example.com>", base64.StdEncoding.EncodeToString([]byte("code 123456")),
++		} {
++			if !strings.Contains(log, want) {
++				t.Errorf("%s: server did not see %q in:\n%s", mode, want, log)
++			}
++		}
++	}
++}
+diff --git a/service/ccc_mail.go b/service/ccc_mail.go
+new file mode 100644
+index 0000000..938abe3
+--- /dev/null
++++ b/service/ccc_mail.go
+@@ -0,0 +1,157 @@
++package service
++
++import (
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"encoding/base64"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"mime"
++	"net"
++	"net/smtp"
++	"strings"
++	"time"
++
++	"github.com/lejianwen/rustdesk-api/v2/config"
++)
++
++// CccMailSender sends one plain text mail. It is a variable so tests can replace it.
++type CccMailSender func(cfg config.Smtp, to, subject, body string) error
++
++var cccSendMail CccMailSender = cccSmtpSend
++
++// cccTLSRoots is nil outside tests: the system certificate store is used.
++var cccTLSRoots *x509.CertPool
++
++var ErrCccMailNotConfigured = errors.New("MAIL_NOT_CONFIGURED")
++
++// cccLoginAuth implements the AUTH LOGIN mechanism, which some mailbox providers
++// offer instead of AUTH PLAIN.
++type cccLoginAuth struct {
++	username, password string
++}
++
++func (a *cccLoginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
++	if !server.TLS {
++		return "", nil, errors.New("unencrypted connection")
++	}
++	return "LOGIN", nil, nil
++}
++
++func (a *cccLoginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
++	if !more {
++		return nil, nil
++	}
++	prompt := strings.ToLower(string(fromServer))
++	switch {
++	case strings.Contains(prompt, "username"):
++		return []byte(a.username), nil
++	case strings.Contains(prompt, "password"):
++		return []byte(a.password), nil
++	}
++	return nil, errors.New("unexpected server challenge")
++}
++
++func cccBuildMessage(cfg config.Smtp, to, subject, body string) []byte {
++	from := cfg.From
++	if cfg.FromName != "" {
++		from = fmt.Sprintf("%s <%s>", mime.BEncoding.Encode("UTF-8", cfg.FromName), cfg.From)
++	}
++	domain := "localhost"
++	if i := strings.LastIndex(cfg.From, "@"); i >= 0 && i < len(cfg.From)-1 {
++		domain = cfg.From[i+1:]
++	}
++	idBytes := make([]byte, 12)
++	_, _ = rand.Read(idBytes)
++
++	var b strings.Builder
++	b.WriteString("From: " + from + "\r\n")
++	b.WriteString("To: <" + to + ">\r\n")
++	b.WriteString("Subject: " + mime.BEncoding.Encode("UTF-8", subject) + "\r\n")
++	b.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
++	b.WriteString("Message-ID: <" + hex.EncodeToString(idBytes) + "@" + domain + ">\r\n")
++	b.WriteString("MIME-Version: 1.0\r\n")
++	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
++	b.WriteString("Content-Transfer-Encoding: base64\r\n")
++	b.WriteString("\r\n")
++	enc := base64.StdEncoding.EncodeToString([]byte(body))
++	for len(enc) > 76 {
++		b.WriteString(enc[:76] + "\r\n")
++		enc = enc[76:]
++	}
++	b.WriteString(enc + "\r\n")
++	return []byte(b.String())
++}
++
++// CccSendTestMail checks mailbox settings by sending a short message with them.
++func CccSendTestMail(cfg config.Smtp, to string) error {
++	return cccSmtpSend(cfg, to, "CCC 远程 · 测试邮件", "这是一封测试邮件。\r\n\r\n收到它说明发信邮箱已经设置好，可以发送验证码了。\r\n")
++}
++
++func cccSmtpSend(raw config.Smtp, to, subject, body string) error {
++	if !raw.Ready() {
++		return ErrCccMailNotConfigured
++	}
++	cfg := raw.Resolved()
++	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
++	tlsConf := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12, RootCAs: cccTLSRoots}
++	dialer := &net.Dialer{Timeout: 10 * time.Second}
++
++	var conn net.Conn
++	var err error
++	if cfg.Tls == "ssl" {
++		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConf)
++	} else {
++		conn, err = dialer.Dial("tcp", addr)
++	}
++	if err != nil {
++		return err
++	}
++	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
++
++	c, err := smtp.NewClient(conn, cfg.Host)
++	if err != nil {
++		_ = conn.Close()
++		return err
++	}
++	defer c.Close()
++
++	if cfg.Tls != "ssl" {
++		if ok, _ := c.Extension("STARTTLS"); !ok {
++			return errors.New("mail server does not offer STARTTLS")
++		}
++		if err = c.StartTLS(tlsConf); err != nil {
++			return err
++		}
++	}
++
++	var auth smtp.Auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
++	if ok, mechs := c.Extension("AUTH"); ok {
++		upper := strings.ToUpper(mechs)
++		if !strings.Contains(upper, "PLAIN") && strings.Contains(upper, "LOGIN") {
++			auth = &cccLoginAuth{username: cfg.Username, password: cfg.Password}
++		}
++	}
++	if err = c.Auth(auth); err != nil {
++		return err
++	}
++	if err = c.Mail(cfg.From); err != nil {
++		return err
++	}
++	if err = c.Rcpt(to); err != nil {
++		return err
++	}
++	w, err := c.Data()
++	if err != nil {
++		return err
++	}
++	if _, err = w.Write(cccBuildMessage(cfg, to, subject, body)); err != nil {
++		return err
++	}
++	if err = w.Close(); err != nil {
++		return err
++	}
++	return c.Quit()
++}
+diff --git a/service/ccc_test.go b/service/ccc_test.go
+new file mode 100644
+index 0000000..4d82bea
+--- /dev/null
++++ b/service/ccc_test.go
+@@ -0,0 +1,262 @@
++package service
++
++import (
++	"encoding/base64"
++	"errors"
++	"os"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/lejianwen/rustdesk-api/v2/config"
++)
++
++func TestCccNormalizeEmail(t *testing.T) {
++	good := map[string]string{
++		" Alice@Example.COM ": "alice@example.com",
++		"a.b+c@mail.qq.com":   "a.b+c@mail.qq.com",
++	}
++	for in, want := range good {
++		got, err := CccNormalizeEmail(in)
++		if err != nil || got != want {
++			t.Errorf("CccNormalizeEmail(%q) = %q, %v; want %q", in, got, err, want)
++		}
++	}
++	bad := []string{
++		"", "a@b", "nobody", "a b@example.com", "Bob <bob@example.com>", "a@example.com,b@example.com",
++		"a@.com", "a@example.", "@example.com", "a@example.com\r\nBcc: x@example.com",
++		strings.Repeat("a", 60) + "@example.com",
++	}
++	for _, in := range bad {
++		if got, err := CccNormalizeEmail(in); err == nil {
++			t.Errorf("CccNormalizeEmail(%q) = %q, want error", in, got)
++		}
++	}
++}
++
++func newTestCodeStore() (*CccCodeStore, *time.Time) {
++	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
++	s := NewCccCodeStore()
++	s.now = func() time.Time { return now }
++	return s, &now
++}
++
++func TestCccCodeVerify(t *testing.T) {
++	s, now := newTestCodeStore()
++	code, err := s.Issue(CccSceneRegister, "a@example.com", "1.1.1.1")
++	if err != nil || len(code) != 6 {
++		t.Fatalf("Issue = %q, %v", code, err)
++	}
++	// A code is bound to its scene and address.
++	if err = s.Verify(CccSceneReset, "a@example.com", code); !errors.Is(err, ErrCccCodeExpired) {
++		t.Errorf("other scene: %v", err)
++	}
++	if err = s.Verify(CccSceneRegister, "b@example.com", code); !errors.Is(err, ErrCccCodeExpired) {
++		t.Errorf("other address: %v", err)
++	}
++	wrong := "000000"
++	if code == wrong {
++		wrong = "111111"
++	}
++	if err = s.Verify(CccSceneRegister, "a@example.com", wrong); !errors.Is(err, ErrCccCodeWrong) {
++		t.Errorf("wrong code: %v", err)
++	}
++	if err = s.Verify(CccSceneRegister, "a@example.com", " "+code+" "); err != nil {
++		t.Errorf("right code: %v", err)
++	}
++	// Consumed.
++	if err = s.Verify(CccSceneRegister, "a@example.com", code); !errors.Is(err, ErrCccCodeExpired) {
++		t.Errorf("reuse: %v", err)
++	}
++
++	// Expiry.
++	*now = now.Add(2 * time.Minute)
++	code, _ = s.Issue(CccSceneRegister, "a@example.com", "1.1.1.1")
++	*now = now.Add(cccCodeTTL + time.Second)
++	if err = s.Verify(CccSceneRegister, "a@example.com", code); !errors.Is(err, ErrCccCodeExpired) {
++		t.Errorf("expired: %v", err)
++	}
++}
++
++func TestCccCodeAttemptsAreLimited(t *testing.T) {
++	s, _ := newTestCodeStore()
++	code, _ := s.Issue(CccSceneRegister, "a@example.com", "1.1.1.1")
++	wrong := "000000"
++	if code == wrong {
++		wrong = "111111"
++	}
++	for i := 0; i < cccCodeMaxAttempts; i++ {
++		if err := s.Verify(CccSceneRegister, "a@example.com", wrong); !errors.Is(err, ErrCccCodeWrong) {
++			t.Fatalf("attempt %d: %v", i, err)
++		}
++	}
++	// Even the right code is refused now.
++	if err := s.Verify(CccSceneRegister, "a@example.com", code); !errors.Is(err, ErrCccCodeExpired) {
++		t.Errorf("after too many attempts: %v", err)
++	}
++}
++
++func TestCccCodeSendLimits(t *testing.T) {
++	s, now := newTestCodeStore()
++	if _, err := s.Issue("other", "a@example.com", "1.1.1.1"); !errors.Is(err, ErrCccSceneInvalid) {
++		t.Errorf("scene: %v", err)
++	}
++	if _, err := s.Issue(CccSceneRegister, "a@example.com", "1.1.1.1"); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := s.Issue(CccSceneRegister, "a@example.com", "2.2.2.2"); !errors.Is(err, ErrCccCodeTooFrequent) {
++		t.Errorf("resend gap: %v", err)
++	}
++	// A failed delivery gives the gap back.
++	s.Revoke(CccSceneRegister, "a@example.com")
++	if _, err := s.Issue(CccSceneRegister, "a@example.com", "2.2.2.2"); err != nil {
++		t.Errorf("after revoke: %v", err)
++	}
++	// Per address and day.
++	for i := 1; i < cccCodePerEmailDay; i++ {
++		*now = now.Add(cccCodeResendGap + time.Second)
++		if _, err := s.Issue(CccSceneRegister, "a@example.com", "9.9.9."+string(rune('0'+i))); err != nil {
++			t.Fatalf("send %d: %v", i, err)
++		}
++	}
++	*now = now.Add(cccCodeResendGap + time.Second)
++	if _, err := s.Issue(CccSceneRegister, "a@example.com", "3.3.3.3"); !errors.Is(err, ErrCccCodeLimit) {
++		t.Errorf("per address limit: %v", err)
++	}
++	// Per IP and hour.
++	s2, _ := newTestCodeStore()
++	for i := 0; i < cccCodePerIpHour; i++ {
++		addr := "u" + string(rune('a'+i)) + "@example.com"
++		if _, err := s2.Issue(CccSceneRegister, addr, "5.5.5.5"); err != nil {
++			t.Fatalf("ip send %d: %v", i, err)
++		}
++	}
++	if _, err := s2.Issue(CccSceneRegister, "last@example.com", "5.5.5.5"); !errors.Is(err, ErrCccCodeLimit) {
++		t.Errorf("per ip limit: %v", err)
++	}
++	if _, err := s2.Issue(CccSceneRegister, "last@example.com", "6.6.6.6"); err != nil {
++		t.Errorf("other ip: %v", err)
++	}
++}
++
++func TestCccTicketStore(t *testing.T) {
++	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
++	s := NewCccTicketStore()
++	s.now = func() time.Time { return now }
++
++	tk, err := s.Issue(7, "123456789")
++	if err != nil || len(tk) < 40 {
++		t.Fatalf("Issue = %q, %v", tk, err)
++	}
++	if _, err = s.Redeem("nonsense", "123456789"); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("unknown ticket: %v", err)
++	}
++	uid, err := s.Redeem(tk, "123456789")
++	if err != nil || uid != 7 {
++		t.Errorf("Redeem = %d, %v", uid, err)
++	}
++	if _, err = s.Redeem(tk, "123456789"); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("second use: %v", err)
++	}
++
++	// A ticket for another device is refused, and is burnt by the attempt.
++	tk, _ = s.Issue(7, "123456789")
++	if _, err = s.Redeem(tk, "987654321"); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("other target: %v", err)
++	}
++	if _, err = s.Redeem(tk, "123456789"); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("after wrong target: %v", err)
++	}
++
++	tk, _ = s.Issue(7, "123456789")
++	now = now.Add(cccTicketTTL + time.Second)
++	if _, err = s.Redeem(tk, "123456789"); !errors.Is(err, ErrCccTicketInvalid) {
++		t.Errorf("expired: %v", err)
++	}
++}
++
++func TestCccBuildMessage(t *testing.T) {
++	cfg := config.Smtp{From: "noreply@example.com", FromName: "CCC 远程"}
++	msg := string(cccBuildMessage(cfg, "user@example.com", "验证码 123456", "您好\r\n验证码是 123456"))
++	head, body, ok := strings.Cut(msg, "\r\n\r\n")
++	if !ok {
++		t.Fatal("no header/body separator")
++	}
++	for _, want := range []string{
++		"To: <user@example.com>\r\n", "<noreply@example.com>", "Subject: =?UTF-8?b?",
++		"Content-Transfer-Encoding: base64", "Message-ID: <", "@example.com>",
++	} {
++		if !strings.Contains(head, want) {
++			t.Errorf("header lacks %q:\n%s", want, head)
++		}
++	}
++	// No raw non-ASCII in headers.
++	for _, r := range head {
++		if r > 127 {
++			t.Fatalf("non-ASCII rune %q in headers", r)
++		}
++	}
++	dec, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(body, "\r\n", ""))
++	if err != nil || string(dec) != "您好\r\n验证码是 123456" {
++		t.Errorf("body = %q, %v", dec, err)
++	}
++}
++
++func TestSmtpResolved(t *testing.T) {
++	if (config.Smtp{}).Ready() {
++		t.Error("empty config must not be ready")
++	}
++	r := config.Smtp{Host: "smtp.example.com", Username: "u@example.com", Password: "x"}.Resolved()
++	if r.Port != 465 || r.Tls != "ssl" || r.From != "u@example.com" {
++		t.Errorf("defaults: %+v", r)
++	}
++	r = config.Smtp{Host: "smtp.example.com", Port: 587, Username: "u@example.com", Password: "x"}.Resolved()
++	if r.Tls != "starttls" {
++		t.Errorf("587: %+v", r)
++	}
++	t.Setenv("RUSTDESK_API_SMTP_PASSWORD", "from-env")
++	t.Setenv("RUSTDESK_API_SMTP_HOST", "smtp.env.example")
++	c := config.Smtp{Username: "u@example.com"}
++	if !c.Ready() || c.Resolved().Password != "from-env" || c.Resolved().Host != "smtp.env.example" {
++		t.Errorf("env override: %+v", c.Resolved())
++	}
++}
++
++func TestSmtpFileOverridesConfig(t *testing.T) {
++	path := config.SmtpFilePath(t.TempDir() + "/config.yaml")
++	if !strings.HasSuffix(strings.ReplaceAll(path, "\\", "/"), "/smtp.json") {
++		t.Fatalf("path = %q", path)
++	}
++	old := config.SmtpFile
++	config.SmtpFile = path
++	defer func() { config.SmtpFile = old }()
++
++	// No file yet: config.yaml alone decides.
++	base := config.Smtp{FromName: "from yaml"}
++	if base.Ready() {
++		t.Error("ready without a mailbox")
++	}
++	saved := config.Smtp{Host: "smtp.example.com", Port: 587, Username: "u@example.com", Password: `p"a\s$ w`, From: "u@example.com"}
++	if err := config.SaveSmtpFile(path, saved); err != nil {
++		t.Fatal(err)
++	}
++	r := base.Resolved()
++	if !base.Ready() || r.Host != "smtp.example.com" || r.Port != 587 || r.Tls != "starttls" ||
++		r.Password != `p"a\s$ w` || r.FromName != "from yaml" {
++		t.Errorf("resolved = %+v", r)
++	}
++	// Saving again replaces the file; a broken file is ignored.
++	saved.Host = "smtp2.example.com"
++	if err := config.SaveSmtpFile(path, saved); err != nil {
++		t.Fatal(err)
++	}
++	if got := base.Resolved().Host; got != "smtp2.example.com" {
++		t.Errorf("after second save: %q", got)
++	}
++	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if base.Ready() {
++		t.Error("a broken file must not make the mailbox ready")
++	}
++}
+diff --git a/service/ccc_ticket.go b/service/ccc_ticket.go
+new file mode 100644
+index 0000000..dbb0b11
+--- /dev/null
++++ b/service/ccc_ticket.go
+@@ -0,0 +1,90 @@
++package service
++
++import (
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/hex"
++	"errors"
++	"sync"
++	"time"
++)
++
++// Access tickets for password-less connections between devices of one account.
++//
++// The controlling device asks for a ticket (it proves who it is with its login
++// token), hands the ticket to the controlled device over the remote session, and
++// the controlled device asks this server whether the ticket was issued to the same
++// account it is bound to. A ticket works once, for one target, for one minute.
++
++const cccTicketTTL = 60 * time.Second
++
++var (
++	ErrCccTicketInvalid = errors.New("TICKET_INVALID")
++	ErrCccNotSameUser   = errors.New("NOT_SAME_ACCOUNT")
++)
++
++type cccTicket struct {
++	userId   uint
++	targetId string
++	expires  time.Time
++}
++
++type CccTicketStore struct {
++	mu      sync.Mutex
++	now     func() time.Time
++	tickets map[string]*cccTicket
++}
++
++func NewCccTicketStore() *CccTicketStore {
++	return &CccTicketStore{now: time.Now, tickets: map[string]*cccTicket{}}
++}
++
++// CccRandomToken returns 32 random bytes as URL-safe text.
++func CccRandomToken() (string, error) {
++	b := make([]byte, 32)
++	if _, err := rand.Read(b); err != nil {
++		return "", err
++	}
++	return base64.RawURLEncoding.EncodeToString(b), nil
++}
++
++// CccHash is how secrets and tickets are stored: never in the clear.
++func CccHash(s string) string {
++	sum := sha256.Sum256([]byte(s))
++	return hex.EncodeToString(sum[:])
++}
++
++func (s *CccTicketStore) Issue(userId uint, targetId string) (string, error) {
++	t, err := CccRandomToken()
++	if err != nil {
++		return "", err
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	now := s.now()
++	for k, v := range s.tickets {
++		if now.After(v.expires) {
++			delete(s.tickets, k)
++		}
++	}
++	s.tickets[CccHash(t)] = &cccTicket{userId: userId, targetId: targetId, expires: now.Add(cccTicketTTL)}
++	return t, nil
++}
++
++// Redeem consumes a ticket and returns the account it was issued to. The ticket is
++// gone after the first call, whatever the outcome.
++func (s *CccTicketStore) Redeem(ticket, targetId string) (uint, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	key := CccHash(ticket)
++	t, ok := s.tickets[key]
++	if !ok {
++		return 0, ErrCccTicketInvalid
++	}
++	delete(s.tickets, key)
++	if s.now().After(t.expires) || t.targetId != targetId {
++		return 0, ErrCccTicketInvalid
++	}
++	return t.userId, nil
++}
