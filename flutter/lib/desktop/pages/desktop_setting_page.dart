@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/ccc_account.dart';
+import 'package:flutter_hbb/models/ccc_multi_display.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -2044,6 +2045,7 @@ class _DisplayState extends State<_Display> {
     return ListView(controller: scrollController, children: [
       viewStyle(context),
       scrollStyle(context),
+      if (isDesktop) cccMultiDisplay(context),
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
@@ -2316,6 +2318,33 @@ class _DisplayState extends State<_Display> {
           ],
         ).marginOnly(left: _kCheckBoxLeftMargin),
         onTap: isOptFixed ? null : () => onChanged(!value));
+  }
+
+  // CCC: how a computer with several monitors opens (see ccc_multi_display.dart).
+  Widget cccMultiDisplay(BuildContext context) {
+    onChanged(String value) async {
+      await cccSetMultiDisplayDefault(value);
+      setState(() {});
+    }
+
+    final groupValue = cccMultiDisplayDefault();
+    return _Card(title: 'Multiple monitors', children: [
+      _Radio(context,
+          value: kCccMultiDisplayAll,
+          groupValue: groupValue,
+          label: 'Show all monitors side by side',
+          onChanged: onChanged),
+      _Radio(context,
+          value: kCccMultiDisplaySingle,
+          groupValue: groupValue,
+          label: 'Show one monitor at a time',
+          onChanged: onChanged),
+      Text(translate('The choice you make in the toolbar is remembered for each device'),
+              style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).textTheme.bodySmall?.color))
+          .marginOnly(left: _kContentHMargin, top: 4),
+    ]);
   }
 
   Widget other(BuildContext context) {

@@ -38,6 +38,7 @@ import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'models/ccc_multi_display.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
 
@@ -3431,6 +3432,7 @@ openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
     ffi.ffiModel.lastUserDisplay = i;
     ffi.ffiModel.cancelPendingRestoreTimer();
     ffi.ffiModel.pendingMonitorRestore = null;
+    cccRememberDisplayChoice(ffi, i);
   }
   final displays = i == kAllDisplayValue
       ? List.generate(pi.displays.length, (index) => index)

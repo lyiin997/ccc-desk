@@ -860,5 +860,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Devices of your account connect without a password", "同帳號的裝置之間連線無需密碼"),
         ("The device is offline", "裝置不在線上"),
         ("Allow devices of my account to connect without password", "允許同帳號的裝置免密碼連線"),
+        ("Multiple monitors", "多顯示器"),
+        ("Show all monitors side by side", "並排顯示所有顯示器（一個長條，不用切換）"),
+        ("Show one monitor at a time", "一次顯示一個顯示器（在工具列切換）"),
+        ("The choice you make in the toolbar is remembered for each device", "在工具列切換後，會依裝置記住你的選擇"),
     ].iter().cloned().collect();
 }

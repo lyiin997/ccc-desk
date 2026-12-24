@@ -860,5 +860,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Devices of your account connect without a password", ""),
         ("The device is offline", ""),
         ("Allow devices of my account to connect without password", ""),
+        ("Multiple monitors", ""),
+        ("Show all monitors side by side", ""),
+        ("Show one monitor at a time", ""),
+        ("The choice you make in the toolbar is remembered for each device", ""),
     ].iter().cloned().collect();
 }
