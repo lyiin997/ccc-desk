@@ -539,7 +539,9 @@ class CccDevicePage extends StatelessWidget {
                     ? 'Install the app on your other devices and log in with the same account'
                     : (online
                         ? 'Devices of your account connect without a password'
-                        : 'The device is offline')),
+                        : (device.platform == kPeerPlatformAndroid
+                            ? 'To control this phone, open the app on it and turn on screen sharing'
+                            : 'The device is offline'))),
                 style: theme.textTheme.bodySmall,
               ),
             ],

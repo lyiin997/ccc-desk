@@ -175,12 +175,20 @@ class CccAccount {
       final t = token ?? bind.mainGetLocalOption(key: 'access_token');
       if (t.isEmpty) return;
       final current = await bind.mainGetOption(key: kCccOptionDeviceSecret);
+      // A phone only reports its system information while it shares its
+      // screen, so say here what it is: the list can then show it by name.
+      var info = const <String, dynamic>{};
+      try {
+        info = jsonDecode(bind.mainGetLoginDeviceInfo());
+      } catch (_) {}
       final data = await _post(
           'device/bind',
           {
             'id': await bind.mainGetMyId(),
             'uuid': await bind.mainGetUuid(),
             'secret': current,
+            'name': (info['name'] ?? '').toString(),
+            'os': (info['os'] ?? '').toString(),
           },
           token: t);
       final secret = (data['secret'] ?? '').toString();

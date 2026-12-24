@@ -85,6 +85,7 @@ void main() {
   final binding = _Binding();
   late CccDevicesModel model;
   final connects = <(String, CccConnectKind)>[];
+  final sharingOn = ValueNotifier(false);
 
   setUpAll(() async {
     isTest = true;
@@ -95,6 +96,7 @@ void main() {
   setUp(() {
     model = CccDevicesModel();
     connects.clear();
+    sharingOn.value = false;
     binding.queried.clear();
     binding.authorizations.clear();
     binding.devices = [
@@ -122,6 +124,10 @@ void main() {
           child: CccMobileDevices(
             model: model,
             onConnect: (_, device, kind) => connects.add((device.id, kind)),
+            sharing: CccSharingControl(
+                listenable: sharingOn,
+                isOn: () => sharingOn.value,
+                toggle: () => sharingOn.value = !sharingOn.value),
           ),
         ),
       ),
@@ -181,6 +187,16 @@ void main() {
 
     await tester.tap(find.text('home-pc'));
     expect(connects, [(_homeId, CccConnectKind.desktop)]);
+
+    // This device carries the switch that lets the others control it.
+    expect(find.text('Allow remote control of this device'), findsOneWidget);
+    Switch sw() =>
+        tester.widget(find.byKey(const ValueKey('ccc-mobile-sharing')));
+    expect(sw().value, isFalse);
+    await tester.tap(find.byKey(const ValueKey('ccc-mobile-sharing')));
+    await tester.pump();
+    expect(sharingOn.value, isTrue);
+    expect(sw().value, isTrue);
 
     // This device cannot be entered and has no menu.
     await tester.tap(find.text('my-phone'));

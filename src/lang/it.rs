@@ -864,5 +864,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Show all monitors side by side", ""),
         ("Show one monitor at a time", ""),
         ("The choice you make in the toolbar is remembered for each device", ""),
+        ("Allow remote control of this device", ""),
+        ("To control this phone, open the app on it and turn on screen sharing", ""),
    ].iter().cloned().collect();
 }

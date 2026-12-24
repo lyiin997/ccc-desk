@@ -864,5 +864,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Show all monitors side by side", "並排顯示所有顯示器（一個長條，不用切換）"),
         ("Show one monitor at a time", "一次顯示一個顯示器（在工具列切換）"),
         ("The choice you make in the toolbar is remembered for each device", "在工具列切換後，會依裝置記住你的選擇"),
+        ("Allow remote control of this device", "允許遠端控制這台裝置"),
+        ("To control this phone, open the app on it and turn on screen sharing", "要遠端控制這支手機，請先在手機上開啟本應用程式並啟用螢幕分享"),
     ].iter().cloned().collect();
 }

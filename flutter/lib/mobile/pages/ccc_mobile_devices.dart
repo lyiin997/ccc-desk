@@ -11,11 +11,31 @@ import 'package:flutter_hbb/desktop/pages/ccc_home.dart';
 import 'package:flutter_hbb/models/ccc_devices_model.dart';
 import 'package:get/get.dart';
 
+/// The switch that lets other devices control this phone: on Android that is
+/// the screen sharing service.
+class CccSharingControl {
+  final Listenable listenable;
+  final bool Function() isOn;
+  final VoidCallback toggle;
+  const CccSharingControl(
+      {required this.listenable, required this.isOn, required this.toggle});
+
+  static CccSharingControl? forThisDevice() => isAndroid
+      ? CccSharingControl(
+          listenable: gFFI.serverModel,
+          isOn: () => gFFI.serverModel.isStart,
+          toggle: () => gFFI.serverModel.toggleService())
+      : null;
+}
+
 class CccMobileDevices extends StatefulWidget {
   final CccDevicesModel? model;
   final CccConnect? onConnect;
 
-  const CccMobileDevices({Key? key, this.model, this.onConnect})
+  /// Defaults to [CccSharingControl.forThisDevice].
+  final CccSharingControl? sharing;
+
+  const CccMobileDevices({Key? key, this.model, this.onConnect, this.sharing})
       : super(key: key);
 
   @override
@@ -25,6 +45,8 @@ class CccMobileDevices extends StatefulWidget {
 class _CccMobileDevicesState extends State<CccMobileDevices> {
   CccDevicesModel get _model => widget.model ?? cccDevices;
   CccConnect get _connect => widget.onConnect ?? cccConnectDevice;
+  late final CccSharingControl? _sharing =
+      widget.sharing ?? CccSharingControl.forThisDevice();
 
   @override
   void initState() {
@@ -94,7 +116,7 @@ class _CccMobileDevicesState extends State<CccMobileDevices> {
               ],
             ),
           ),
-          for (final d in devices)
+          for (final d in devices) ...[
             _DeviceRow(
               key: ValueKey('ccc-mobile-device-${d.id}'),
               device: d,
@@ -102,6 +124,9 @@ class _CccMobileDevicesState extends State<CccMobileDevices> {
               isLocal: d.id == localId,
               onConnect: _connect,
             ),
+            if (d.id == localId && _sharing != null)
+              _SharingRow(control: _sharing!),
+          ],
           const SizedBox(height: 8),
           if (loaded && devices.every((d) => d.id == localId))
             hint(
@@ -174,6 +199,39 @@ class _AccountRow extends StatelessWidget {
                         fontWeight: FontWeight.w500)),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SharingRow extends StatelessWidget {
+  final CccSharingControl control;
+  const _SharingRow({Key? key, required this.control}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final small = Theme.of(context).textTheme.bodySmall?.color;
+    return AnimatedBuilder(
+      animation: control.listenable,
+      builder: (context, _) => InkWell(
+        onTap: control.toggle,
+        child: Padding(
+          // Lines up with the device name above.
+          padding: const EdgeInsets.fromLTRB(66, 0, 8, 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(translate('Allow remote control of this device'),
+                    style: TextStyle(fontSize: 13, color: small)),
+              ),
+              Switch(
+                key: const ValueKey('ccc-mobile-sharing'),
+                value: control.isOn(),
+                onChanged: (_) => control.toggle(),
+              ),
+            ],
+          ),
         ),
       ),
     );
