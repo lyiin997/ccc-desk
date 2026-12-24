@@ -16,6 +16,8 @@ A=${A:-emulator-5554}
 B=${B:-emulator-5556}
 PKG=com.cccwms.remote
 : "${KEY:?}" "${SANDBOX:?}" "${E2E_OUT:?}"
+# where the phones find the ID and relay server (10.0.2.2 is the host as an emulator sees it)
+ID_HOST="${ID_HOST:-10.0.2.2}"
 mkdir -p "$E2E_OUT"
 # shellcheck disable=SC1091
 . "$SANDBOX/account.env"
@@ -28,7 +30,7 @@ finish() {
     ui "$s" shot end
     adb -s "$s" logcat -d >"$E2E_OUT/logcat-${s#emulator-}.txt" 2>/dev/null
     # the app writes its own log to files
-    adb -s "$s" shell "cd / && tar -cf /data/local/tmp/ccc-logs.tar \$(find sdcard/Android/media sdcard/Android/data/$PKG data/data/$PKG -type f -name '*.log' 2>/dev/null)" >/dev/null 2>&1
+    adb -s "$s" shell "cd / && tar -cf /data/local/tmp/ccc-logs.tar \$(find data/media/0/Android/media data/media/0/Android/data/$PKG data/data/$PKG -type f \\( -name '*.log' -o -path '*/Logs/*' \\) 2>/dev/null)" >/dev/null 2>&1
     adb -s "$s" pull /data/local/tmp/ccc-logs.tar "$E2E_OUT/applog-${s#emulator-}.tar" >/dev/null 2>&1
   done
   cp "$SANDBOX/runtime/log.txt" "$E2E_OUT/account-server.log" 2>/dev/null
@@ -57,7 +59,7 @@ configure() {
   ui "$s" shot first-start
   adb -s "$s" shell am force-stop "$PKG"
   sleep 2
-  printf "[options]\ncustom-rendezvous-server = '10.0.2.2'\nrelay-server = '10.0.2.2'\napi-server = 'http://10.0.2.2:21114'\nkey = '%s'\n" "$KEY" >"$E2E_OUT/CCC2.toml"
+  printf "[options]\ncustom-rendezvous-server = '%s'\nrelay-server = '%s'\napi-server = 'http://10.0.2.2:21114'\nkey = '%s'\n" "$ID_HOST" "$ID_HOST" "$KEY" >"$E2E_OUT/CCC2.toml"
   # The sandbox speaks plain HTTP, which the platform may refuse to the Dart client.
   printf "[options]\nenable-flutter-http-on-rust = 'Y'\n" >"$E2E_OUT/CCC_local.toml"
   for f in CCC2.toml CCC_local.toml; do

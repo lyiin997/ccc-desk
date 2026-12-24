@@ -86,9 +86,14 @@ jobs:
           curl -fsSL -o "$sb/id.zip" "$url"
           unzip -q -j "$sb/id.zip" -d "$sb/id"
           chmod +x "$sb/id/hbbs" "$sb/id/hbbr"
-          # 10.0.2.2 is this machine as an emulator sees it
+          # The phones reach the ID server by this machine's own address, not by
+          # 10.0.2.2: that arrives as 127.0.0.1, and what hbbs hears from there on
+          # its online-state port it takes for an admin command.
+          id_host=$(hostname -I | awk '{print $1}')
+          echo "ID server address for the phones: $id_host"
+          echo "ID_HOST=$id_host" >> "$GITHUB_ENV"
           (cd "$sb/id" && nohup ./hbbr >hbbr.log 2>&1 &)
-          (cd "$sb/id" && nohup ./hbbs -r 10.0.2.2 >hbbs.log 2>&1 &)
+          (cd "$sb/id" && nohup ./hbbs -r "$id_host" >hbbs.log 2>&1 &)
           for i in $(seq 1 30); do [ -s "$sb/id/id_ed25519.pub" ] && break; sleep 1; done
           echo "KEY=$(cat "$sb/id/id_ed25519.pub")" >> "$GITHUB_ENV"
           # account server
