@@ -17,14 +17,26 @@ class CccSharingControl {
   final Listenable listenable;
   final bool Function() isOn;
   final VoidCallback toggle;
+
+  /// Showing the screen and taking touches are two permissions of the system.
+  /// These two are about the second; null where there is no such difference.
+  final bool Function()? inputOn;
+  final VoidCallback? toggleInput;
+
   const CccSharingControl(
-      {required this.listenable, required this.isOn, required this.toggle});
+      {required this.listenable,
+      required this.isOn,
+      required this.toggle,
+      this.inputOn,
+      this.toggleInput});
 
   static CccSharingControl? forThisDevice() => isAndroid
       ? CccSharingControl(
           listenable: gFFI.serverModel,
           isOn: () => gFFI.serverModel.isStart,
-          toggle: () => gFFI.serverModel.toggleService())
+          toggle: () => gFFI.serverModel.toggleService(),
+          inputOn: () => gFFI.serverModel.inputOk,
+          toggleInput: () => gFFI.serverModel.toggleInput())
       : null;
 }
 
@@ -209,30 +221,47 @@ class _SharingRow extends StatelessWidget {
   final CccSharingControl control;
   const _SharingRow({Key? key, required this.control}) : super(key: key);
 
+  Widget _row(BuildContext context, String text, String key, bool value,
+      VoidCallback toggle) {
+    final small = Theme.of(context).textTheme.bodySmall?.color;
+    return InkWell(
+      onTap: toggle,
+      child: Padding(
+        // Lines up with the device name above.
+        padding: const EdgeInsets.fromLTRB(66, 0, 8, 2),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(translate(text),
+                  style: TextStyle(fontSize: 13, color: small)),
+            ),
+            Switch(
+              key: ValueKey(key),
+              value: value,
+              onChanged: (_) => toggle(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final small = Theme.of(context).textTheme.bodySmall?.color;
+    final inputOn = control.inputOn;
+    final toggleInput = control.toggleInput;
     return AnimatedBuilder(
       animation: control.listenable,
-      builder: (context, _) => InkWell(
-        onTap: control.toggle,
-        child: Padding(
-          // Lines up with the device name above.
-          padding: const EdgeInsets.fromLTRB(66, 0, 8, 2),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(translate('Allow remote control of this device'),
-                    style: TextStyle(fontSize: 13, color: small)),
-              ),
-              Switch(
-                key: const ValueKey('ccc-mobile-sharing'),
-                value: control.isOn(),
-                onChanged: (_) => control.toggle(),
-              ),
-            ],
-          ),
-        ),
+      builder: (context, _) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _row(context, 'Allow remote control of this device',
+              'ccc-mobile-sharing', control.isOn(), control.toggle),
+          // Without it the other side sees this screen but cannot touch it.
+          if (control.isOn() && inputOn != null && toggleInput != null)
+            _row(context, 'Let the remote side tap and type (accessibility permission)', 'ccc-mobile-input', inputOn(),
+                toggleInput),
+        ],
       ),
     );
   }

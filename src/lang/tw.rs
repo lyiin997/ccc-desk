@@ -866,5 +866,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The choice you make in the toolbar is remembered for each device", "在工具列切換後，會依裝置記住你的選擇"),
         ("Allow remote control of this device", "允許遠端控制這台裝置"),
         ("To control this phone, open the app on it and turn on screen sharing", "要遠端控制這支手機，請先在手機上開啟本應用程式並啟用螢幕分享"),
+        ("Let the remote side tap and type (accessibility permission)", "允許對方點按和輸入（需開啟無障礙權限）"),
     ].iter().cloned().collect();
 }

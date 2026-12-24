@@ -262,15 +262,16 @@ class CccAccountLinks extends StatelessWidget {
   Widget build(BuildContext context) {
     final style = TextButton.styleFrom(
         foregroundColor: Theme.of(context).colorScheme.primary);
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    // A Wrap: on a narrow phone the two do not fit on one line in every language.
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 16,
       children: [
         TextButton(
           style: style,
           onPressed: enabled ? () => _open(false) : null,
           child: Text(translate('Register account')),
         ),
-        const SizedBox(width: 16),
         TextButton(
           style: style,
           onPressed: enabled ? () => _open(true) : null,

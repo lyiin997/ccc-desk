@@ -43,6 +43,40 @@ fail() {
   exit 1
 }
 
+# Before a phone is pointed at the sandbox it talks to the real servers. Does
+# the app's own HTTPS client, the one that fetches the password-free ticket, get
+# an answer from the real account server on a phone? A made-up account must be
+# turned down by the server rather than fail to connect. One refused login is
+# all the real server sees of this. Recorded for reading; it never fails the run.
+probe_production() {
+  local s=$1 dir=/data/data/$PKG/app_flutter
+  adb -s "$s" root >/dev/null
+  sleep 3
+  adb -s "$s" wait-for-device
+  adb -s "$s" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  sleep 20
+  adb -s "$s" shell am force-stop "$PKG"
+  sleep 2
+  printf "[options]\nenable-flutter-http-on-rust = 'Y'\n" >"$E2E_OUT/CCC_local.toml"
+  adb -s "$s" push "$E2E_OUT/CCC_local.toml" /data/local/tmp/CCC_local.toml >/dev/null
+  adb -s "$s" shell "cp /data/local/tmp/CCC_local.toml $dir/CCC_local.toml && chown \$(stat -c %u:%g $dir) $dir/CCC_local.toml && chmod 600 $dir/CCC_local.toml && restorecon $dir/CCC_local.toml"
+  adb -s "$s" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  if ui "$s" wait 'Not logged in' 90 && ui "$s" tap 'Not logged in' 10 && ui "$s" wait 'Register account' 20; then
+    ui "$s" type 0 "nobody-$RANDOM@ccc.test"
+    ui "$s" type 1 "not-a-password-$RANDOM"
+    adb -s "$s" shell input keyevent 66
+    sleep 4
+    if ui "$s" has 'Register account'; then ui "$s" tap '^Login$' 5; fi
+    sleep 8
+    ui "$s" shot production-probe
+    note "production probe: answer is in the production-probe screenshot"
+  else
+    note "production probe: the login dialog did not open"
+  fi
+  adb -s "$s" shell am force-stop "$PKG"
+  sleep 2
+}
+
 # Points the app at the sandbox servers. The first start creates the app's folder.
 configure() {
   local s=$1 dir=/data/data/$PKG/app_flutter
@@ -111,6 +145,9 @@ share() {
   done
   return 1
 }
+
+note "phone A: ask the real account server something first"
+probe_production "$A"
 
 note "configure both phones"
 configure "$A"

@@ -866,5 +866,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The choice you make in the toolbar is remembered for each device", ""),
         ("Allow remote control of this device", ""),
         ("To control this phone, open the app on it and turn on screen sharing", ""),
+        ("Let the remote side tap and type (accessibility permission)", ""),
    ].iter().cloned().collect();
 }

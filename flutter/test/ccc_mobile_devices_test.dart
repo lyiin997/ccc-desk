@@ -86,6 +86,7 @@ void main() {
   late CccDevicesModel model;
   final connects = <(String, CccConnectKind)>[];
   final sharingOn = ValueNotifier(false);
+  final inputOn = ValueNotifier(false);
 
   setUpAll(() async {
     isTest = true;
@@ -97,6 +98,7 @@ void main() {
     model = CccDevicesModel();
     connects.clear();
     sharingOn.value = false;
+    inputOn.value = false;
     binding.queried.clear();
     binding.authorizations.clear();
     binding.devices = [
@@ -125,9 +127,11 @@ void main() {
             model: model,
             onConnect: (_, device, kind) => connects.add((device.id, kind)),
             sharing: CccSharingControl(
-                listenable: sharingOn,
+                listenable: Listenable.merge([sharingOn, inputOn]),
                 isOn: () => sharingOn.value,
-                toggle: () => sharingOn.value = !sharingOn.value),
+                toggle: () => sharingOn.value = !sharingOn.value,
+                inputOn: () => inputOn.value,
+                toggleInput: () => inputOn.value = !inputOn.value),
           ),
         ),
       ),
@@ -193,10 +197,21 @@ void main() {
     Switch sw() =>
         tester.widget(find.byKey(const ValueKey('ccc-mobile-sharing')));
     expect(sw().value, isFalse);
+    // Touch input is offered once the screen is shared, not before.
+    expect(find.byKey(const ValueKey('ccc-mobile-input')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('ccc-mobile-sharing')));
     await tester.pump();
     expect(sharingOn.value, isTrue);
     expect(sw().value, isTrue);
+
+    expect(find.text('Let the remote side tap and type (accessibility permission)'), findsOneWidget);
+    Switch input() =>
+        tester.widget(find.byKey(const ValueKey('ccc-mobile-input')));
+    expect(input().value, isFalse);
+    await tester.tap(find.byKey(const ValueKey('ccc-mobile-input')));
+    await tester.pump();
+    expect(inputOn.value, isTrue);
+    expect(input().value, isTrue);
 
     // This device cannot be entered and has no menu.
     await tester.tap(find.text('my-phone'));
