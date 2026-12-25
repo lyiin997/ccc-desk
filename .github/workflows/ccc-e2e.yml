@@ -2,7 +2,8 @@ name: CCC end-to-end test
 
 # Two Android emulators sign in to one account on a sandbox of our servers
 # (ID/relay server + the account server of ccc/account-server); one phone must
-# then open the other from "My devices" without a password. See ccc/e2e.
+# then open the other from "My devices" without a password. After that one phone
+# opens a computer with two monitors and must show both in one picture. See ccc/e2e.
 #
 # The screenshots and logs of the last run are published as e2e-results.zip in
 # the "ccc-e2e" release, so they can be read without signing in.
@@ -149,7 +150,15 @@ jobs:
 
       - name: Run the test
         shell: bash
-        run: bash ccc/e2e/phones.sh 2>&1 | tee -a "$E2E_OUT/test.log"; exit "${PIPESTATUS[0]}"
+        run: |
+          # "[monitors only]" in the commit message: work on the monitor test alone
+          if git log -1 --format=%B | grep -qF "[monitors only]"; then echo "skipped"; exit 0; fi
+          bash ccc/e2e/phones.sh 2>&1 | tee -a "$E2E_OUT/test.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Run the monitor test
+        if: ${{ success() || failure() }}
+        shell: bash
+        run: bash ccc/e2e/monitors.sh 2>&1 | tee -a "$E2E_OUT/monitors.log"; exit "${PIPESTATUS[0]}"
 
       - name: Collect the logs
         if: always()

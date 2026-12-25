@@ -10,6 +10,8 @@
   ui.py SERIAL type FIELD TEXT           tap a text field and type; FIELD is its number
                                          (0-based) or a REGEX for its label
   ui.py SERIAL checked                   exit 0 when a switch on screen is on
+  ui.py SERIAL tapbar N                  tap the N-th (0-based, from the left) button
+                                         without a label in the lowest row of them
   ui.py SERIAL texts                     print what is on screen, one item per line
 
 REGEX is searched in the text and the description of every element. Add
@@ -67,6 +69,16 @@ def nodes(root):
         yield n, label, (x1, y1, x2, y2)
 
 
+def bar(root):
+    """The unlabelled buttons of the lowest row that has any, left to right."""
+    plain = [box for n, label, box in nodes(root)
+             if not label and n.get("clickable") == "true" and n.get("class", "").endswith("Button")]
+    if not plain:
+        return []
+    lowest = max((b[1] + b[3]) // 2 for b in plain)
+    return sorted(b for b in plain if abs((b[1] + b[3]) // 2 - lowest) <= 30)
+
+
 def find(root, regex, skip=None):
     """The smallest element whose label matches."""
     best = None
@@ -100,6 +112,8 @@ def shot(serial, name):
             if label or kind in ("EditText", "Switch", "CheckBox"):
                 f.write("%s %s %s%s\n" % (box, n.get("class", "").split(".")[-1], label.replace("\n", " | "),
                                             " [checked]" if n.get("checked") == "true" else ""))
+        for box in bar(root):
+            f.write("%s bar button\n" % (box,))
     return root
 
 
@@ -136,6 +150,18 @@ def main():
     if cmd == "checked":
         on = [n for n, _, _ in nodes(tree(serial)) if n.get("class", "").endswith("Switch") and n.get("checked") == "true"]
         return 0 if on else 1
+    if cmd == "tapbar":
+        buttons = bar(tree(serial))
+        which = int(rest[0])
+        if which >= len(buttons):
+            log(serial, "FAILED tapbar %d: %d buttons in the bar" % (which, len(buttons)))
+            shot(serial, "failed-tapbar")
+            return 1
+        x1, y1, x2, y2 = buttons[which]
+        adb(serial, "shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        log(serial, "tap bar button %d of %d" % (which, len(buttons)))
+        time.sleep(1)
+        return 0
     if cmd == "tapany":
         root = tree(serial)
         for regex in rest:
