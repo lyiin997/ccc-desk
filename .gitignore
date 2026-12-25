@@ -61,3 +61,5 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+# CCC: written by ccc/brand.sh for every build
+flutter/assets/ccc_build.json

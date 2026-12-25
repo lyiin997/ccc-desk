@@ -75,12 +75,36 @@ mkdir -p "$work/x/$(dirname "$asset")"
 printf '{"build": %s, "version": "1.5.5", "time": "the next build", "commit": "e2e"}\n' "$new" >"$work/x/$asset"
 (cd "$work/x" && zip -q "$work/next.apk" "$asset") || fail "could not write the next build number"
 "$bt/zipalign" -f -p 4 "$work/next.apk" "$work/next-aligned.apk" || fail "zipalign failed"
-rm -rf "$www"
-CCC_UPDATE_WWW=$www CCC_UPDATE_KEYSTORE=$work/key.p12 CCC_UPDATE_KEYPASS_FILE=$work/key.pass \
-  CCC_UPDATE_APKSIGNER=$bt/apksigner CCC_UPDATE_STATE=$work/state \
-  bash "$here/../app-update/publish.sh" sign "$work/next-aligned.apk" "$ABI" 2>&1 | tee -a "$E2E_OUT/steps.log"
+rm -rf "$www" "$(dirname "$www")/windows"
+publish() {
+  CCC_UPDATE_WWW=$www CCC_UPDATE_KEYSTORE=$work/key.p12 CCC_UPDATE_KEYPASS_FILE=$work/key.pass \
+    CCC_UPDATE_APKSIGNER=$bt/apksigner CCC_UPDATE_STATE=$work/state \
+    bash "$here/../app-update/publish.sh" "$@" 2>&1 | tee -a "$E2E_OUT/steps.log"
+  return "${PIPESTATUS[0]}"
+}
+publish sign "$work/next-aligned.apk" "$ABI"
 served=$(curl -fsS "$API_URL/upload/ccc-app/android/$ABI.json" | number)
 [ "$served" = "$new" ] || fail "the account server does not serve build $new (it says: ${served:-nothing})"
+
+# The Windows installer is published as it is, but only when it matches what
+# the build said about it.
+head -c 4096 /dev/urandom >"$work/win.exe"
+describe() {
+  printf '{"build": %s, "version": "1.5.5", "time": "t", "commit": "e2e", "size": %s, "sha256": "%s"}\n' \
+    "$1" "$(stat -c %s "$work/win.exe")" "$2" >"$work/win.exe.json"
+}
+describe "$new" "$(sha256sum "$work/win.exe" | cut -d' ' -f1)"
+publish copy "$work/win.exe" "$work/win.exe.json" x86_64 || fail "could not publish a Windows installer"
+win=$(curl -fsS "$API_URL/upload/ccc-app/windows/x86_64.json")
+[ "$(echo "$win" | number)" = "$new" ] || fail "the account server does not serve the Windows build $new"
+curl -fsS "$API_URL/upload/ccc-app/windows/CCC-$new-x86_64.exe" | cmp -s - "$work/win.exe" ||
+  fail "the Windows installer on the account server is not the one that was published"
+describe "$((new + 1))" "$(printf '%064d' 0)"
+publish copy "$work/win.exe" "$work/win.exe.json" x86_64 &&
+  fail "a Windows installer that does not match its description was published"
+[ "$(curl -fsS "$API_URL/upload/ccc-app/windows/x86_64.json" | number)" = "$new" ] ||
+  fail "a refused Windows installer changed what the server offers"
+note "update: the Windows installer is published only when it matches its description"
 note "update: build $old goes on the phone, the server has build $new"
 
 note "phone: install build $old"

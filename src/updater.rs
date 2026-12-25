@@ -9,7 +9,8 @@ pub use artifact::{
     verified_update_artifact_for_download_url, verified_update_artifact_for_release_page_url,
 };
 use base::config::keys;
-use download::ensure_verified_update_artifact;
+// CCC: also used by crate::ccc_update
+pub(crate) use download::ensure_verified_update_artifact;
 pub(crate) use download::remove_update_file;
 use hbb_common::{bail, config, log, ResultType};
 use std::{
@@ -276,8 +277,9 @@ fn verified_update_path(
     Some((update_file, update_path))
 }
 
+// CCC: also used by crate::ccc_update
 #[cfg(target_os = "windows")]
-fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expected_sha256: &str) {
+pub(crate) fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expected_sha256: &str) {
     log::debug!(
         "New version is downloaded, update begin, update msi: {update_msi}, version: {version}, file: {:?}",
         file_path.to_str()
