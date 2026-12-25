@@ -200,13 +200,16 @@ import -window root "$E2E_OUT/computer-connected.png" 2>/dev/null
 expect both strip || problem "the phone does not show both monitors side by side"
 
 # 2. the pointer reaches both monitors: in mouse mode a swipe moves it
+xdotool mousemove 100 300
+note "pointer of the computer, placed by this script: $(xdotool getmouselocation 2>&1)"
 x0=$(pointer_x)
-for i in 1 2 3 4 5 6; do adb -s "$A" shell input swipe 200 700 900 700 300; sleep 1; done
+for i in 1 2 3 4 5 6; do adb -s "$A" shell input swipe 200 700 900 700 600; sleep 1; done
 x1=$(pointer_x)
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do adb -s "$A" shell input swipe 900 700 200 700 300; sleep 1; done
+ui "$A" shot pointer-right >/dev/null
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do adb -s "$A" shell input swipe 900 700 200 700 600; sleep 1; done
 x2=$(pointer_x)
+ui "$A" shot pointer-left >/dev/null
 note "pointer of the computer: x=$x0, after swipes to the right x=$x1, after swipes to the left x=$x2"
-ui "$A" shot pointer >/dev/null
 if [ -n "$x1" ] && [ -n "$x2" ] && [ "$x1" -ge 800 ] && [ "$x2" -lt 800 ]; then
   note "the pointer was moved onto the right monitor and back onto the left one"
 else
@@ -214,27 +217,41 @@ else
 fi
 
 # 3. one monitor at a time, and back to all of them
+# The session page gives uiautomator no tree, so its buttons are tapped by
+# position, as fractions of the screen: the toolbar's second button opens the
+# options, and the monitor buttons are the first row in them.
+size=$(adb -s "$A" shell wm size | tr -d '\r' | sed -E 's/.*: *//' | tail -1)
+sw=${size%x*}
+sh=${size#*x}
+at() { adb -s "$A" shell input tap $((sw * $1 / 1000)) $((sh * $2 / 1000)); }
+note "screen of the phone: ${sw}x${sh}; tree of the session page: $(adb -s "$A" shell uiautomator dump /sdcard/ccc-probe.xml 2>&1 | tr -d '\r' | tail -1)"
+# name, x and y in thousandths of the screen
 pick() {
-  ui "$A" tapbar 1 || return 1
-  ui "$A" wait 'All monitors' 10 || return 1
-  ui "$A" shot "options-$2" >/dev/null
-  ui "$A" tap "$1" 5 || return 1
-  adb -s "$A" shell input keyevent 4 >/dev/null 2>&1 # close the sheet if it stayed open
+  at 174 967
+  sleep 3
+  ui "$A" shot "options-$1" >/dev/null
+  [ -n "${2:-}" ] || return 1
+  at "$2" "$3"
+  sleep 2
 }
-if pick '^2$' second; then
+if pick second "${OPT_2:-}" "${OPT_Y:-}"; then
   expect green second || problem "monitor 2 alone is not shown"
 else
-  problem "the options have no monitor buttons"
+  problem "where the monitor buttons are is not known yet (see the options screenshot)"
+  adb -s "$A" shell input tap $((sw / 2)) $((sh / 50)) # tap outside to close the options
+  sleep 2
 fi
-if pick '^1$' first; then
+if pick first "${OPT_1:-}" "${OPT_Y:-}"; then
   expect red first || problem "monitor 1 alone is not shown"
 else
-  problem "could not pick monitor 1"
+  adb -s "$A" shell input tap $((sw / 2)) $((sh / 50))
+  sleep 2
 fi
-if pick '^All monitors$' all; then
+if pick all "${OPT_ALL:-}" "${OPT_Y:-}"; then
   expect both again || problem "back on all monitors, they are not both shown"
 else
-  problem "could not pick all monitors"
+  adb -s "$A" shell input tap $((sw / 2)) $((sh / 50))
+  sleep 2
 fi
 
 finish
