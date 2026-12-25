@@ -10,6 +10,9 @@
   ui.py SERIAL type FIELD TEXT           tap a text field and type; FIELD is its number
                                          (0-based) or a REGEX for its label
   ui.py SERIAL checked                   exit 0 when a switch on screen is on
+  ui.py SERIAL drag X1 Y1 X2 Y2 [MS]     one finger across the screen, in pixels, as real
+                                         touch events (what `input swipe` sends, the
+                                         session page takes for two fingers)
   ui.py SERIAL tapbar N                  tap the N-th (0-based, from the left) button
                                          without a label in the lowest row of them
   ui.py SERIAL texts                     print what is on screen, one item per line
@@ -77,6 +80,75 @@ def bar(root):
         return []
     lowest = max((b[1] + b[3]) // 2 for b in plain)
     return sorted(b for b in plain if abs((b[1] + b[3]) // 2 - lowest) <= 30)
+
+
+def touchscreen(serial):
+    """The touch screen as (device, max x, max y, names of what it reports)."""
+    best = None
+    block = None
+    for line in adb(serial, "shell", "getevent", "-pl").splitlines() + ["add device"]:
+        if line.startswith("add device"):
+            if block and "ABS_MT_POSITION_X" in block["text"]:
+                mx = re.search(r"ABS_MT_POSITION_X\s*:.*?max (\d+)", block["text"])
+                my = re.search(r"ABS_MT_POSITION_Y\s*:.*?max (\d+)", block["text"])
+                if mx and my:
+                    found = (block["name"], block["dev"], int(mx.group(1)), int(my.group(1)), block["text"])
+                    # several screens each have one; the first by name is the main screen
+                    if best is None or found[0] < best[0]:
+                        best = found
+            m = re.search(r"(/dev/input/event\d+)", line)
+            block = {"dev": m.group(1) if m else "", "name": "", "text": ""}
+        elif block is not None:
+            m = re.search(r'name:\s+"(.*)"', line)
+            if m:
+                # so that ..._2 sorts before ..._10
+                block["name"] = re.sub(r"(\d+)$", lambda d: d.group(1).zfill(4), m.group(1))
+            block["text"] += line + "\n"
+    return best
+
+
+def drag(serial, x1, y1, x2, y2, ms):
+    ts = touchscreen(serial)
+    if not ts:
+        log(serial, "FAILED drag: no touch screen among the input devices")
+        return 1
+    name, dev, mx, my, text = ts
+    size = re.search(r"(\d+)x(\d+)\s*$", adb(serial, "shell", "wm", "size").strip())
+    w, h = int(size.group(1)), int(size.group(2))
+    steps = 24
+    cmds = []
+
+    def send(kind, code, value):
+        cmds.append("sendevent %s %d %d %d" % (dev, kind, code, value))
+
+    def point(x, y):
+        send(3, 53, round(x * mx / w))
+        send(3, 54, round(y * my / h))
+
+    if "ABS_MT_SLOT" in text:
+        send(3, 47, 0)
+    send(3, 57, 1)
+    point(x1, y1)
+    if "ABS_MT_TOUCH_MAJOR" in text:
+        send(3, 48, 5)
+    if "ABS_MT_PRESSURE" in text:
+        send(3, 58, 50)
+    if "BTN_TOUCH" in text:
+        send(1, 330, 1)
+    send(0, 0, 0)
+    pause = "sleep %.3f" % (ms / 1000.0 / steps)
+    for i in range(1, steps + 1):
+        cmds.append(pause)
+        point(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
+        send(0, 0, 0)
+    cmds.append("sleep 0.15")
+    send(3, 57, 4294967295)
+    if "BTN_TOUCH" in text:
+        send(1, 330, 0)
+    send(0, 0, 0)
+    adb(serial, "shell", "; ".join(cmds), timeout=60)
+    log(serial, "drag %d,%d -> %d,%d on %s (%s)" % (x1, y1, x2, y2, dev, name))
+    return 0
 
 
 def find(root, regex, skip=None):
@@ -162,6 +234,9 @@ def main():
         log(serial, "tap bar button %d of %d" % (which, len(buttons)))
         time.sleep(1)
         return 0
+    if cmd == "drag":
+        x1, y1, x2, y2 = (int(v) for v in rest[:4])
+        return drag(serial, x1, y1, x2, y2, int(rest[4]) if len(rest) > 4 else 500)
     if cmd == "tapany":
         root = tree(serial)
         for regex in rest:
