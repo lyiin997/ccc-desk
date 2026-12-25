@@ -43,6 +43,7 @@ import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
+import 'ccc_mobile_strip.dart';
 import 'ccc_multi_display.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
@@ -1953,7 +1954,13 @@ class ImageModel with ChangeNotifier {
 
   addCallbackOnFirstImage(Function(String) cb) => callbacksOnFirstImage.add(cb);
 
-  clearImage() => _image = null;
+  // CCC: one image per monitor while a phone shows them all (ccc_mobile_strip.dart).
+  final cccStrip = CccStripImages();
+
+  clearImage() {
+    _image = null;
+    cccStrip.clear();
+  }
 
   bool _webDecodingRgba = false;
   final List<Uint8List> _webRgbaList = List.empty(growable: true);
@@ -2006,6 +2013,7 @@ class ImageModel with ChangeNotifier {
       image?.dispose();
       return;
     }
+    cccStripOnImage(parent.target, cccStrip, display, image);
     await update(image);
   }
 
@@ -2035,12 +2043,17 @@ class ImageModel with ChangeNotifier {
     return true;
   }
 
+  // CCC: while a phone shows all monitors, the picture is the whole strip.
+  Size get _pictureSize =>
+      cccStripSize(parent.target) ??
+      Size(_image!.width.toDouble(), _image!.height.toDouble());
+
   // mobile only
   double get maxScale {
     if (_image == null) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
+    final xscale = size.width / _pictureSize.width;
+    final yscale = size.height / _pictureSize.height;
     return max(1.5, max(xscale, yscale));
   }
 
@@ -2048,8 +2061,8 @@ class ImageModel with ChangeNotifier {
   double get minScale {
     if (_image == null) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
+    final xscale = size.width / _pictureSize.width;
+    final yscale = size.height / _pictureSize.height;
     return min(xscale, yscale) / 1.5;
   }
 
@@ -2069,6 +2082,7 @@ class ImageModel with ChangeNotifier {
   void disposeImage() {
     _image?.dispose();
     _image = null;
+    cccStrip.clear();
   }
 }
 

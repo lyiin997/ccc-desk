@@ -19,10 +19,12 @@ import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../models/input_model.dart';
+import '../../models/ccc_mobile_strip.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../widgets/ccc_display_row.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -1232,6 +1234,9 @@ class ImagePaint extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Provider.of<ImageModel>(context);
     final c = Provider.of<CanvasModel>(context);
+    // CCC: all monitors side by side (ccc_mobile_strip.dart).
+    final cccStrip = cccStripPaint(ffiModel, m, c);
+    if (cccStrip != null) return cccStrip;
     var s = c.scale;
     if (ffiModel.isPeerLinux) {
       final displays = ffiModel.pi.getCurDisplays();
@@ -1307,7 +1312,11 @@ void showOptions(
     displays.add(Padding(padding: const EdgeInsets.only(top: 8), child: image));
   }
   final privacyModeState = PrivacyModeState.find(id);
-  if (pi.displays.length > 1 &&
+  // CCC: with a button for all monitors side by side (ccc_display_row.dart).
+  final cccDisplayRow = cccMobileDisplayRow(id);
+  if (cccDisplayRow != null) {
+    displays.add(cccDisplayRow);
+  } else if (pi.displays.length > 1 &&
       pi.currentDisplay != kAllDisplayValue &&
       (privacyModeState.isEmpty ||
           allowDisplaySwitchInPrivacyMode(pi, privacyModeState.value))) {

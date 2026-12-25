@@ -1231,8 +1231,13 @@ impl FlutterHandler {
         let is_multi_sessions = self.is_multi_ui_session();
         for h in self.session_handlers.read().unwrap().values() {
             // The soft renderer does not support multi-displays session for now.
-            if h.displays.len() > 1 {
-                continue;
+            // CCC: on a phone the Dart side keeps one image per display and lays them
+            // out itself (flutter/lib/models/ccc_mobile_strip.dart).
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                if h.displays.len() > 1 {
+                    continue;
+                }
             }
             // If there're multiple ui sessions, we only notify the ui session that has the display.
             if is_multi_sessions {

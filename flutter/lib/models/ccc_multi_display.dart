@@ -4,10 +4,13 @@
 // is nothing to switch. "Single": one monitor at a time, switched from the
 // toolbar. The default comes from a local setting; what the user then picks in
 // the toolbar is remembered for that device.
+//
+// A phone shows the strip too; it is drawn by ccc_mobile_strip.dart.
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/ccc_mobile_strip.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -52,12 +55,12 @@ int? cccPickInitialDisplay({
   // Extra windows of the same device each show the monitor they were opened for.
   if (sessionsCount > 1 || individualWindows) return null;
   if (displayCount <= 1) return null;
-  final mode = remembered == kCccMultiDisplayAll ||
-          remembered == kCccMultiDisplaySingle
-      ? remembered
-      : (globalDefault == kCccMultiDisplaySingle
-          ? kCccMultiDisplaySingle
-          : kCccMultiDisplayAll);
+  final mode =
+      remembered == kCccMultiDisplayAll || remembered == kCccMultiDisplaySingle
+          ? remembered
+          : (globalDefault == kCccMultiDisplaySingle
+              ? kCccMultiDisplaySingle
+              : kCccMultiDisplayAll);
   return mode == kCccMultiDisplayAll ? kAllDisplayValue : null;
 }
 
@@ -69,9 +72,10 @@ int? cccInitialDisplay(FfiModel model, String peerId) {
   try {
     final pi = model.pi;
     final picked = cccPickInitialDisplay(
-      desktop: isDesktop,
+      desktop: isDesktop || isMobile,
       defaultConn: ffi.connType == ConnType.defaultConn,
-      supportsMultiDisplay: pi.isSupportMultiDisplay,
+      supportsMultiDisplay:
+          isMobile ? cccMobileStripSupported(pi) : pi.isSupportMultiDisplay,
       sessionsCount:
           bind.peerGetSessionsCount(id: peerId, connType: ffi.connType.index),
       individualWindows: bind.sessionGetDisplaysAsIndividualWindows(
@@ -109,7 +113,9 @@ void _fitStripOnce(FFI ffi, String peerId) {
 
 /// Hook for `openMonitorInTheSameTab`: remember what the user picked.
 void cccRememberDisplayChoice(FFI ffi, int display) {
-  if (!isDesktop || ffi.connType != ConnType.defaultConn) return;
+  if (!(isDesktop || isMobile) || ffi.connType != ConnType.defaultConn) {
+    return;
+  }
   try {
     bind.sessionPeerOption(
         sessionId: ffi.sessionId,
