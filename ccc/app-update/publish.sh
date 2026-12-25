@@ -56,26 +56,32 @@ sign() {
     return 0
   fi
 
+  # Every step is checked by hand: `sync` calls this where "set -e" is off.
   out="$CCC_UPDATE_WWW/CCC-$build-$abi.apk"
-  tmp=$(mktemp "$CCC_UPDATE_WWW/.signing.XXXXXX")
+  tmp=$(mktemp "$CCC_UPDATE_WWW/.signing.XXXXXX") || return 1
   # shellcheck disable=SC2086
-  $CCC_UPDATE_APKSIGNER sign --ks "$CCC_UPDATE_KEYSTORE" \
-    --ks-pass "file:$CCC_UPDATE_KEYPASS_FILE" --out "$tmp" "$apk"
-  # shellcheck disable=SC2086
-  $CCC_UPDATE_APKSIGNER verify "$tmp"
+  if ! $CCC_UPDATE_APKSIGNER sign --ks "$CCC_UPDATE_KEYSTORE" \
+    --ks-pass "file:$CCC_UPDATE_KEYPASS_FILE" --out "$tmp" "$apk" ||
+    ! $CCC_UPDATE_APKSIGNER verify "$tmp" >/dev/null 2>&1; then
+    say "$abi: could not sign build $build"
+    rm -f "$tmp" "$tmp.idsig"
+    return 1
+  fi
   rm -f "$tmp.idsig"
-  chmod 644 "$tmp"
-  mv -f "$tmp" "$out"
+  chmod 644 "$tmp" && mv -f "$tmp" "$out" || return 1
   sha=$(sha256sum "$out" | cut -d' ' -f1)
   size=$(stat -c %s "$out")
+  case "$sha" in
+    ????????????????????????????????????????????????????????????????) ;;
+    *) say "$abi: no checksum of $out"; return 1 ;;
+  esac
 
   # the name without a number: for the first install, by hand
-  ln -f "$out" "$CCC_UPDATE_WWW/CCC-$abi.apk"
-  tmp=$(mktemp "$CCC_UPDATE_WWW/.json.XXXXXX")
+  ln -f "$out" "$CCC_UPDATE_WWW/CCC-$abi.apk" || return 1
+  tmp=$(mktemp "$CCC_UPDATE_WWW/.json.XXXXXX") || return 1
   printf '{"build": %s, "version": "%s", "time": "%s", "commit": "%s", "file": "%s", "size": %s, "sha256": "%s"}\n' \
     "$build" "$version" "$time" "$commit" "CCC-$build-$abi.apk" "$size" "$sha" >"$tmp"
-  chmod 644 "$tmp"
-  mv -f "$tmp" "$CCC_UPDATE_WWW/$abi.json"
+  chmod 644 "$tmp" && mv -f "$tmp" "$CCC_UPDATE_WWW/$abi.json" || return 1
   # a phone may still be downloading the one before
   ls -1t "$CCC_UPDATE_WWW"/CCC-[0-9]*-"$abi".apk 2>/dev/null | tail -n +3 | xargs -r rm -f
   say "$abi: published build $build ($version, $time), $size bytes"

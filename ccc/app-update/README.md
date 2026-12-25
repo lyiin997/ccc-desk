@@ -48,3 +48,6 @@ account server:
 `ccc-app-update.timer` runs `publish.sh sync` every three minutes; it only
 downloads when the file of the release changed. `journalctl -u ccc-app-update`
 shows what it did.
+
+`index.html` of this folder is the download page for the first install:
+it is served as `/upload/ccc-app/`.
