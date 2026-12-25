@@ -24,6 +24,9 @@ const SERVER: &str = match option_env!("CCC_UPDATE_SERVER") {
 const ARCH: &str = "x86_64";
 const FIRST_CHECK: Duration = Duration::from_secs(90);
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// A build that did not install is not tried again before this: a client that
+/// cannot update must not download the installer every half hour.
+const RETRY_SAME_BUILD: Duration = Duration::from_secs(6 * 60 * 60);
 const MANIFEST_MAX_BYTES: u64 = 16 * 1024;
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -118,6 +121,54 @@ pub fn running_build() -> Build {
         .unwrap_or_default()
 }
 
+/// Whether to try `build` now, given the build tried last and how long ago.
+pub fn worth_trying(build: u64, last: Option<(u64, Duration)>) -> bool {
+    match last {
+        Some((tried, ago)) => tried != build || ago >= RETRY_SAME_BUILD,
+        None => true,
+    }
+}
+
+/// Whether the file `name` of the temporary folder is an installer that an
+/// update left behind: ours ("CCC-516135-x86_64.exe") or the copy that the
+/// stock updater runs ("rustdesk-verified-<pid>-<random>.exe"). `keep` is the
+/// installer that is about to be used.
+pub fn is_leftover(name: &str, keep: Option<&str>) -> bool {
+    if keep == Some(name) {
+        return false;
+    }
+    let Some(stem) = name.strip_suffix(".exe") else {
+        return false;
+    };
+    if let Some(rest) = stem.strip_prefix("rustdesk-verified-") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '-');
+    }
+    stem.strip_prefix("CCC-")
+        .and_then(|rest| rest.strip_suffix(&format!("-{ARCH}")))
+        .map(|build| !build.is_empty() && build.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false)
+}
+
+/// Removes the installers of earlier updates: they are 26 MB each, twice per
+/// update, on the system drive. One that is still in use stays for the next time.
+#[cfg(target_os = "windows")]
+fn tidy(keep: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        // a plain file only, never what a link points to
+        let plain = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if plain && is_leftover(name, keep) && std::fs::remove_file(entry.path()).is_ok() {
+            log::info!("ccc update: removed the used installer {}", name);
+        }
+    }
+}
+
 /// Starts the checks, once, for as long as the process runs.
 #[cfg(target_os = "windows")]
 pub fn start() {
@@ -125,6 +176,11 @@ pub fn start() {
     STARTED.call_once(|| {
         std::thread::spawn(|| {
             std::thread::sleep(FIRST_CHECK);
+            log::info!(
+                "ccc update: this is build {}, the latest is asked from {}",
+                running_build().build,
+                release_url(SERVER)
+            );
             loop {
                 if let Err(e) = check() {
                     log::warn!("ccc update: {}", e);
@@ -164,8 +220,10 @@ fn check() -> ResultType<()> {
         return Ok(());
     };
     if release.build <= mine.build {
+        tidy(None);
         return Ok(());
     }
+    tidy(Some(&release.file));
     // Never under a remote session; the next round tries again.
     if !crate::updater::has_no_active_conns() {
         log::info!(
@@ -173,6 +231,16 @@ fn check() -> ResultType<()> {
             release.build
         );
         return Ok(());
+    }
+    // Once the update is through, this process is gone and so is the note.
+    static LAST_TRY: std::sync::Mutex<Option<(u64, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
+    {
+        let mut last = LAST_TRY.lock().unwrap_or_else(|e| e.into_inner());
+        if !worth_trying(release.build, (*last).map(|(b, at)| (b, at.elapsed()))) {
+            return Ok(());
+        }
+        *last = Some((release.build, std::time::Instant::now()));
     }
     log::info!(
         "ccc update: build {} -> {} ({})",
@@ -184,6 +252,8 @@ fn check() -> ResultType<()> {
     let file = std::env::temp_dir().join(&release.file);
     crate::updater::ensure_verified_update_artifact(&url, &file, release.size, &release.sha256)?;
     if !crate::updater::has_no_active_conns() {
+        // Somebody connected meanwhile: that was no try, the download is kept.
+        *LAST_TRY.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return Ok(());
     }
     let name = format!("{} build {}", release.version, release.build);
@@ -252,6 +322,33 @@ mod tests {
         ] {
             assert!(parse_release(&release(file, SHA, 1, 1)).is_none(), "{file}");
         }
+    }
+
+    #[test]
+    fn a_build_that_did_not_install_waits() {
+        let hour = Duration::from_secs(60 * 60);
+        assert!(worth_trying(7, None));
+        assert!(!worth_trying(7, Some((7, Duration::from_secs(30 * 60)))));
+        assert!(!worth_trying(7, Some((7, hour * 5))));
+        assert!(worth_trying(7, Some((7, hour * 6))));
+        // a newer build is tried at once
+        assert!(worth_trying(8, Some((7, Duration::from_secs(60)))));
+    }
+
+    #[test]
+    fn what_an_update_leaves_behind() {
+        assert!(is_leftover("CCC-516135-x86_64.exe", None));
+        assert!(is_leftover("CCC-516135-x86_64.exe", Some("CCC-516136-x86_64.exe")));
+        assert!(!is_leftover("CCC-516135-x86_64.exe", Some("CCC-516135-x86_64.exe")));
+        assert!(is_leftover("rustdesk-verified-10308-7299368243007003205.exe", None));
+        // nothing else in the folder is ours
+        assert!(!is_leftover("CCC-x86_64.exe", None));
+        assert!(!is_leftover("CCC-516135-x86_64.exe.part", None));
+        assert!(!is_leftover("CCC-51a-x86_64.exe", None));
+        assert!(!is_leftover("rustdesk-verified-.exe", None));
+        assert!(!is_leftover("rustdesk-verified-setup.exe", None));
+        assert!(!is_leftover("chrome_installer.log", None));
+        assert!(!is_leftover("setup.exe", None));
     }
 
     #[test]

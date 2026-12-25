@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CCC 手机版下载</title>
+<title>CCC 下载</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
          background: #f4f6f9; color: #1c2430; }
   main { max-width: 30rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
   h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  h1.next { margin-top: 2.25rem; }
   .sub { color: #5b6675; margin: 0 0 1.5rem; }
   .card { background: #fff; border-radius: 12px; padding: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   a.get { display: block; text-align: center; background: #1668dc; color: #fff; text-decoration: none;
@@ -39,16 +40,31 @@
     </ol>
   </div>
   <p class="note">第一次在应用里更新时，系统会问一次“是否允许 CCC 安装应用”，选择允许即可。</p>
+
+  <h1 class="next">CCC 电脑版</h1>
+  <p class="sub">Windows 10 / 11（64 位）· 装一次，以后自动更新</p>
+  <div class="card">
+    <a class="get" href="windows/CCC-x86_64.exe">下载安装包</a>
+    <p class="ver" id="ver-windows"></p>
+    <ol>
+      <li>点上面的按钮下载，打开后点“安装”（已经装过旧版的直接覆盖安装）。</li>
+      <li>登录账号。以后有新版本，电脑会在没有远程连接的时候自己更新，不用操作。</li>
+    </ol>
+  </div>
 </main>
 <script>
-  fetch('android/arm64-v8a.json', { cache: 'no-store' })
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (m) {
-      if (!m) { document.getElementById('ver').textContent = '安装包还在准备中，请稍后刷新'; return; }
-      var mb = m.size ? ' · ' + Math.round(m.size / 1048576) + ' MB' : '';
-      document.getElementById('ver').textContent = '版本 ' + m.version + '（' + m.time + '）' + mb;
-    })
-    .catch(function () {});
+  function show(json, id) {
+    fetch(json, { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (m) {
+        if (!m) { document.getElementById(id).textContent = '安装包还在准备中，请稍后刷新'; return; }
+        var mb = m.size ? ' · ' + Math.round(m.size / 1048576) + ' MB' : '';
+        document.getElementById(id).textContent = '版本 ' + m.version + '（' + m.time + '）' + mb;
+      })
+      .catch(function () {});
+  }
+  show('android/arm64-v8a.json', 'ver');
+  show('windows/x86_64.json', 'ver-windows');
 </script>
 </body>
 </html>

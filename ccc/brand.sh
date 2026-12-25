@@ -78,7 +78,10 @@ case "$CCC_BUILD" in
     ;;
 esac
 CCC_VERSION=$(sed -n -E 's/^version: *([0-9.]+).*/\1/p' flutter/pubspec.yaml | head -1)
-CCC_TIME=$(TZ=Asia/Shanghai git log -1 --format=%cd --date=format-local:'%Y-%m-%d %H:%M')
+# Beijing time of the commit. Not with TZ=Asia/Shanghai: git on the Windows
+# runner does not know the name and answers in UTC.
+ccc_at=$(( $(git log -1 --format=%ct) + 8 * 3600 ))
+CCC_TIME=$(date -u -d "@$ccc_at" '+%Y-%m-%d %H:%M' 2>/dev/null || date -u -r "$ccc_at" '+%Y-%m-%d %H:%M')
 printf '{"build": %s, "version": "%s", "time": "%s", "commit": "%s"}\n' \
   "$CCC_BUILD" "$CCC_VERSION" "$CCC_TIME" "$(git rev-parse --short HEAD)" >flutter/assets/ccc_build.json
 # Android refuses an apk with a lower version code than the installed one
