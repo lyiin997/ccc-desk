@@ -96,7 +96,8 @@ sync() {
     abi=${pair%%=*}
     url=${pair#*=}
     # what the last answer after the redirects says about the file
-    now=$(curl -fsSIL --max-time 60 "$url" 2>/dev/null | tr -d '\r' |
+    # (while the build replaces the file, it is not there for a moment)
+    now=$({ curl -fsSIL --max-time 60 "$url" 2>/dev/null || true; } | tr -d '\r' |
       awk 'tolower($1)=="last-modified:"{m=$0} tolower($1)=="content-length:"{l=$0} END{if (m != "") print m " " l}')
     if [ -z "$now" ]; then
       say "$abi: cannot reach $url"
