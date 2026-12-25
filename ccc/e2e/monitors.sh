@@ -76,19 +76,62 @@ pointer_x() { xdotool getmouselocation 2>/dev/null | sed -E 's/^x:([0-9]+).*/\1/
 
 note "computer: an X server with two monitors"
 sudo apt-get update -qq >/dev/null 2>&1
-sudo apt-get install -y -qq xvfb x11-xserver-utils x11-utils imagemagick xdotool python3-pil >"$E2E_OUT/apt.log" 2>&1 ||
+sudo apt-get install -y -qq xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils imagemagick xdotool python3-pil >"$E2E_OUT/apt.log" 2>&1 ||
   fail "could not install the X tools"
-nohup Xvfb :77 -screen 0 1600x600x24 -nolisten tcp >"$E2E_OUT/xvfb.log" 2>&1 &
+# Xvfb cannot split its screen into monitors; Xorg with the dummy driver can.
+cat >"$tmp/xorg.conf" <<'XORG'
+Section "ServerFlags"
+  Option "AutoAddDevices" "false"
+  Option "AutoEnableDevices" "false"
+  Option "DontVTSwitch" "true"
+EndSection
+Section "Device"
+  Identifier "dummy"
+  Driver "dummy"
+  VideoRam 256000
+EndSection
+Section "Monitor"
+  Identifier "monitor"
+  HorizSync 5.0-1000.0
+  VertRefresh 5.0-200.0
+  Modeline "1600x600" 80.00 1600 1664 1824 2048 600 603 613 650
+EndSection
+Section "Screen"
+  Identifier "screen"
+  Device "dummy"
+  Monitor "monitor"
+  DefaultDepth 24
+  SubSection "Display"
+    Depth 24
+    Virtual 1600 600
+    Modes "1600x600"
+  EndSubSection
+EndSection
+XORG
+sudo sh -c "nohup Xorg :77 -ac -noreset -nolisten tcp -config '$tmp/xorg.conf' -logfile '$tmp/xorg.log' >'$tmp/xorg.out' 2>&1 &"
 for i in $(seq 1 30); do xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
-xdpyinfo >/dev/null 2>&1 || fail "the X server did not start"
+sudo cat "$tmp/xorg.log" >"$E2E_OUT/xorg.log" 2>/dev/null
+xdpyinfo >/dev/null 2>&1 || fail "the X server did not start (xorg.log)"
+monitors() { xrandr --listmonitors 2>/dev/null | grep -c '^ *[0-9]*:'; }
 out=$(xrandr 2>/dev/null | awk '/ connected/ {print $1; exit}')
 {
   xrandr
-  xrandr --setmonitor ccc-left 800/212x600/159+0+0 "${out:-screen}"
+  echo "--- split ${out:-?} into two monitors"
+  xrandr --setmonitor ccc-left 800/212x600/159+0+0 "${out:-DUMMY0}"
   xrandr --setmonitor ccc-right 800/212x600/159+800+0 none
   xrandr --listmonitors
+  if [ "$(monitors)" != 2 ]; then
+    echo "--- two outputs instead"
+    xrandr --delmonitor ccc-left
+    xrandr --delmonitor ccc-right
+    xrandr --output DUMMY0 --mode 800x600 --pos 0x0
+    xrandr --addmode DUMMY1 800x600
+    xrandr --output DUMMY1 --mode 800x600 --pos 800x0
+    xrandr
+    xrandr --listmonitors
+  fi
 } >"$E2E_OUT/xrandr.log" 2>&1
-[ "$(xrandr --listmonitors 2>/dev/null | grep -c '^ *[0-9]*:')" = 2 ] || fail "the X server does not have two monitors (xrandr.log)"
+[ "$(monitors)" = 2 ] || fail "the X server does not have two monitors (xrandr.log)"
 convert -size 1600x600 "xc:#ff0000" -fill "#00ff00" -draw "rectangle 800,0 1599,599" "$tmp/desktop.png"
 timeout 30 display -window root "$tmp/desktop.png" >>"$E2E_OUT/xrandr.log" 2>&1
 import -window root "$E2E_OUT/computer-start.png"
