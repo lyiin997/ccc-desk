@@ -65,4 +65,23 @@ done
 cp -r ccc/assets/res/. res/
 cp -r ccc/assets/flutter/. flutter/
 
-echo "brand.sh: applied $APP_NAME branding (server $ID_SERVER, api $API_SERVER)"
+# --- the number of this build, for the in-app update of the Android app
+# (flutter/lib/models/ccc_update.dart, ccc/app-update). Minutes from 2026 to the
+# commit: it grows with every commit and is the same for every apk of one commit.
+if [ -z "${CCC_BUILD:-}" ]; then
+  CCC_BUILD=$(( ($(git log -1 --format=%ct) - 1767225600) / 60 ))
+fi
+case "$CCC_BUILD" in
+  '' | *[!0-9]*)
+    echo "brand.sh: no build number: $CCC_BUILD" >&2
+    exit 1
+    ;;
+esac
+CCC_VERSION=$(sed -n -E 's/^version: *([0-9.]+).*/\1/p' flutter/pubspec.yaml | head -1)
+CCC_TIME=$(TZ=Asia/Shanghai git log -1 --format=%cd --date=format-local:'%Y-%m-%d %H:%M')
+printf '{"build": %s, "version": "%s", "time": "%s", "commit": "%s"}\n' \
+  "$CCC_BUILD" "$CCC_VERSION" "$CCC_TIME" "$(git rev-parse --short HEAD)" >flutter/assets/ccc_build.json
+# Android refuses an apk with a lower version code than the installed one
+rep "$AND/build.gradle" 'versionCode flutterVersionCode.toInteger()' "versionCode $CCC_BUILD"
+
+echo "brand.sh: applied $APP_NAME branding (server $ID_SERVER, api $API_SERVER, build $CCC_BUILD)"

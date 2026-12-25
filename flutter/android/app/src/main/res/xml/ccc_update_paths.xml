@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CCC: where the in-app update keeps the downloaded apk (CccUpdate.kt) -->
+<paths>
+    <cache-path name="ccc_update" path="ccc-update/" />
+</paths>

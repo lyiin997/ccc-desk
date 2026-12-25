@@ -18,6 +18,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- CCC: the app updates itself (CccUpdate.kt) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
@@ -109,6 +111,17 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- CCC: hands the downloaded update to the system installer (CccUpdate.kt) -->
+        <provider
+            android:name=".CccUpdateFileProvider"
+            android:authorities="${applicationId}.ccc_update"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/ccc_update_paths" />
+        </provider>
+
     </application>
 
 </manifest>

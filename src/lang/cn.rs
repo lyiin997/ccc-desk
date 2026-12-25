@@ -867,5 +867,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Allow remote control of this device", "允许远程控制这台设备"),
         ("To control this phone, open the app on it and turn on screen sharing", "要远程这台手机，请先在手机上打开本应用并开启屏幕共享"),
         ("Let the remote side tap and type (accessibility permission)", "允许对方点按和输入（需开启无障碍权限）"),
+        ("New version available", "发现新版本"),
+        ("Downloading the new version", "正在下载新版本"),
+        ("The new version is ready to install", "新版本已下载好，可以安装了"),
+        ("The update could not be downloaded", "更新下载失败"),
+        ("Check for updates", "检查更新"),
+        ("This is the latest version", "已是最新版本"),
+        ("Could not check for updates", "检查更新失败"),
+        ("Later", "以后再说"),
     ].iter().cloned().collect();
 }

@@ -9,6 +9,7 @@ that `phones.sh` sends on purpose.
 | Script | What must work |
 | --- | --- |
 | `phones.sh` | Two phones sign in to one account. One allows remote control; the other opens it from "My devices" and gets in without a password. |
+| `update.sh` | A phone with one build finds the next build on the server, downloads it and installs it through the system installer, from inside the app. The next build is signed by `ccc/app-update/publish.sh`, the script of the real server. |
 | `monitors.sh` | A phone opens a computer with two monitors (official RustDesk for Linux on Xorg with the dummy driver, one monitor red, one green). Both monitors show side by side at once; one finger moves the pointer onto either; the options switch to one monitor and back. |
 
 Helpers: `ui.py` drives a phone through adb (taps by label, real one-finger
@@ -23,6 +24,7 @@ Words in the commit message that change a run:
 - `[any apk]`: do not wait for an apk built from this commit (for work on the
   tests themselves).
 - `[monitors only]`: skip `phones.sh`.
+- `[update only]`: skip `phones.sh` and `monitors.sh`.
 
 Things learned the hard way:
 

@@ -151,14 +151,22 @@ jobs:
       - name: Run the test
         shell: bash
         run: |
-          # "[monitors only]" in the commit message: work on the monitor test alone
-          if git log -1 --format=%B | grep -qF "[monitors only]"; then echo "skipped"; exit 0; fi
+          # "[monitors only]", "[update only]" in the commit message: work on that test alone
+          if git log -1 --format=%B | grep -qE "\[(monitors|update) only\]"; then echo "skipped"; exit 0; fi
           bash ccc/e2e/phones.sh 2>&1 | tee -a "$E2E_OUT/test.log"; exit "${PIPESTATUS[0]}"
 
       - name: Run the monitor test
         if: ${{ success() || failure() }}
         shell: bash
-        run: bash ccc/e2e/monitors.sh 2>&1 | tee -a "$E2E_OUT/monitors.log"; exit "${PIPESTATUS[0]}"
+        run: |
+          if git log -1 --format=%B | grep -qF "[update only]"; then echo "skipped"; exit 0; fi
+          bash ccc/e2e/monitors.sh 2>&1 | tee -a "$E2E_OUT/monitors.log"; exit "${PIPESTATUS[0]}"
+
+      # last: it leaves another build of the app on the phone
+      - name: Run the update test
+        if: ${{ success() || failure() }}
+        shell: bash
+        run: bash ccc/e2e/update.sh 2>&1 | tee -a "$E2E_OUT/update.log"; exit "${PIPESTATUS[0]}"
 
       - name: Collect the logs
         if: always()
